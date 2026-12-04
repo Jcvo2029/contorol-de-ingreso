@@ -1,7 +1,8 @@
 "use client";
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import PaginationBar from './PaginationBar';
 import {
   MarquillaArea,
   MarquillaPresentacion,
@@ -23,11 +24,17 @@ export default function RequisicionesTab({ requisiciones, userName }: Props) {
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  // Filters
+  // Filters & pagination
   const [search, setSearch] = useState('');
   const [areaFilter, setAreaFilter] = useState<'Todas' | MarquillaArea>('Todas');
   const [estadoFilter, setEstadoFilter] = useState<'Todos' | RequisicionEstado>('Todos');
   const [onlyPriority, setOnlyPriority] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, areaFilter, estadoFilter, onlyPriority]);
 
   // New requisition form state
   const [area, setArea] = useState<MarquillaArea>('Toalla');
@@ -231,6 +238,11 @@ export default function RequisicionesTab({ requisiciones, userName }: Props) {
     (acc, r) => acc + (r.estado === 'Cancelado' ? 0 : Math.max(0, (Number(r.cantidadSolicitada) || 0) - (Number(r.cantidadRealizada) || 0))),
     0
   );
+
+  const paginated = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, page, pageSize]);
 
   return (
     <div className="mq-card">
@@ -452,8 +464,8 @@ export default function RequisicionesTab({ requisiciones, userName }: Props) {
             </tr>
           </thead>
           <tbody>
-            {filtered.length > 0 ? (
-              filtered.map((item) => {
+            {paginated.length > 0 ? (
+              paginated.map((item) => {
                 const faltante =
                   item.estado === 'Cancelado'
                     ? 0
@@ -562,6 +574,15 @@ export default function RequisicionesTab({ requisiciones, userName }: Props) {
           </tbody>
         </table>
       </div>
+
+      <PaginationBar
+        totalItems={filtered.length}
+        currentPage={page}
+        pageSize={pageSize}
+        onPageChange={setPage}
+        onPageSizeChange={setPageSize}
+        itemLabel="requisiciones"
+      />
 
       {/* Modal: Register Production Progress */}
       {producingItem && (

@@ -1,8 +1,9 @@
 "use client";
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { addDoc, collection, deleteDoc, doc, serverTimestamp } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import SignatureCanvas from 'react-signature-canvas';
+import PaginationBar from './PaginationBar';
 import { MarquillaAprobacion } from './types';
 
 interface Props {
@@ -53,6 +54,12 @@ export default function AprobacionTab({ aprobaciones, userName }: Props) {
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search]);
 
   // Form fields
   const [nombre, setNombre] = useState('');
@@ -175,6 +182,11 @@ export default function AprobacionTab({ aprobaciones, userName }: Props) {
       (a.pedido || '').toLowerCase().includes(q)
     );
   });
+
+  const paginated = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, page, pageSize]);
 
   return (
     <div className="mq-card">
@@ -319,8 +331,8 @@ export default function AprobacionTab({ aprobaciones, userName }: Props) {
             </tr>
           </thead>
           <tbody>
-            {filtered.length > 0 ? (
-              filtered.map((a) => (
+            {paginated.length > 0 ? (
+              paginated.map((a) => (
                 <tr key={a.id}>
                   <td>
                     <strong>{a.consecutivo}</strong>
@@ -370,6 +382,15 @@ export default function AprobacionTab({ aprobaciones, userName }: Props) {
           </tbody>
         </table>
       </div>
+
+      <PaginationBar
+        totalItems={filtered.length}
+        currentPage={page}
+        pageSize={pageSize}
+        onPageChange={setPage}
+        onPageSizeChange={setPageSize}
+        itemLabel="aprobaciones"
+      />
 
       {/* Printable Official Format Modal */}
       {viewRecord && (

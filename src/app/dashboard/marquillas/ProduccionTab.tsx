@@ -1,7 +1,8 @@
 "use client";
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import PaginationBar from './PaginationBar';
 import { MarquillaArea, MarquillaPresentacion, MarquillaProduccion } from './types';
 
 interface Props {
@@ -17,10 +18,16 @@ export default function ProduccionTab({ produccion, userName }: Props) {
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  // Filters
+  // Filters & pagination (by day groups)
   const [monthFilter, setMonthFilter] = useState(todayStr().slice(0, 7)); // YYYY-MM or ''
   const [areaFilter, setAreaFilter] = useState<'Todas' | MarquillaArea>('Todas');
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(5);
+
+  useEffect(() => {
+    setPage(1);
+  }, [monthFilter, areaFilter, search]);
 
   // Direct production form
   const [fecha, setFecha] = useState(todayStr());
@@ -155,6 +162,11 @@ export default function ProduccionTab({ produccion, userName }: Props) {
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  const paginatedDays = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return groupedByDate.slice(start, start + pageSize);
+  }, [groupedByDate, page, pageSize]);
 
   return (
     <div className="mq-card">
@@ -319,8 +331,8 @@ export default function ProduccionTab({ produccion, userName }: Props) {
       </div>
 
       {/* Grouped Daily Production Tables */}
-      {groupedByDate.length > 0 ? (
-        groupedByDate.map(([dateKey, items]) => {
+      {paginatedDays.length > 0 ? (
+        paginatedDays.map(([dateKey, items]) => {
           const dayTotal = items.reduce((s, it) => s + (Number(it.cantidad) || 0), 0);
           return (
             <div className="prod-day-group" key={dateKey}>
@@ -416,6 +428,16 @@ export default function ProduccionTab({ produccion, userName }: Props) {
           <strong>Requisiciones</strong>, se agregará aquí automáticamente.
         </div>
       )}
+
+      <PaginationBar
+        totalItems={groupedByDate.length}
+        currentPage={page}
+        pageSize={pageSize}
+        onPageChange={setPage}
+        onPageSizeChange={setPageSize}
+        itemLabel="días de producción"
+        pageSizeOptions={[5, 10, 20, 31]}
+      />
     </div>
   );
 }

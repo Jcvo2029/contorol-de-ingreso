@@ -1,7 +1,8 @@
 "use client";
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { addDoc, collection, deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import PaginationBar from './PaginationBar';
 import { MarquillaInsumo, MarquillaInsumoMovimiento } from './types';
 
 interface Props {
@@ -34,9 +35,15 @@ export default function InsumosTab({ insumos, movimientos, userName }: Props) {
   const [newSaldo, setNewSaldo] = useState('0');
   const [newMin, setNewMin] = useState('10');
 
-  // Filters for Kardex history
+  // Filters & pagination for Kardex history
   const [filterInsumo, setFilterInsumo] = useState('Todos');
   const [filterTipo, setFilterTipo] = useState<'Todos' | 'Ingreso' | 'Consumo'>('Todos');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
+
+  useEffect(() => {
+    setPage(1);
+  }, [filterInsumo, filterTipo]);
 
   const filteredMovs = useMemo(() => {
     return movimientos.filter((m) => {
@@ -45,6 +52,11 @@ export default function InsumosTab({ insumos, movimientos, userName }: Props) {
       return true;
     });
   }, [movimientos, filterInsumo, filterTipo]);
+
+  const paginatedMovs = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredMovs.slice(start, start + pageSize);
+  }, [filteredMovs, page, pageSize]);
 
   const handleSaveMovimiento = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -485,8 +497,8 @@ export default function InsumosTab({ insumos, movimientos, userName }: Props) {
               </tr>
             </thead>
             <tbody>
-              {filteredMovs.length > 0 ? (
-                filteredMovs.map((m) => (
+              {paginatedMovs.length > 0 ? (
+                paginatedMovs.map((m) => (
                   <tr key={m.id}>
                     <td style={{ fontWeight: 600 }}>{m.fecha}</td>
                     <td>
@@ -530,6 +542,15 @@ export default function InsumosTab({ insumos, movimientos, userName }: Props) {
             </tbody>
           </table>
         </div>
+
+        <PaginationBar
+          totalItems={filteredMovs.length}
+          currentPage={page}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={setPageSize}
+          itemLabel="movimientos"
+        />
       </div>
     </div>
   );

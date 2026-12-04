@@ -1,7 +1,8 @@
 "use client";
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import PaginationBar from './PaginationBar';
 import { MarquillaSolicitudSiesa } from './types';
 
 interface Props {
@@ -19,6 +20,12 @@ export default function SolicitudesSiesaTab({ solicitudes, userName }: Props) {
   const [search, setSearch] = useState('');
   const [estadoFilter, setEstadoFilter] = useState<'Todas' | 'Pendiente' | 'Creada'>('Todas');
   const [respFilter, setRespFilter] = useState('Todos');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, estadoFilter, respFilter]);
 
   // New request form
   const [fechaSolicitud, setFechaSolicitud] = useState(todayStr());
@@ -156,6 +163,11 @@ export default function SolicitudesSiesaTab({ solicitudes, userName }: Props) {
     URL.revokeObjectURL(url);
   };
 
+  const paginated = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, page, pageSize]);
+
   return (
     <div className="mq-card">
       <div className="mq-card-header">
@@ -264,8 +276,8 @@ export default function SolicitudesSiesaTab({ solicitudes, userName }: Props) {
             </tr>
           </thead>
           <tbody>
-            {filtered.length > 0 ? (
-              filtered.map((s) => (
+            {paginated.length > 0 ? (
+              paginated.map((s) => (
                 <tr key={s.id}>
                   <td style={{ fontWeight: 600 }}>{s.fechaSolicitud || '---'}</td>
                   <td>
@@ -321,6 +333,15 @@ export default function SolicitudesSiesaTab({ solicitudes, userName }: Props) {
           </tbody>
         </table>
       </div>
+
+      <PaginationBar
+        totalItems={filtered.length}
+        currentPage={page}
+        pageSize={pageSize}
+        onPageChange={setPage}
+        onPageSizeChange={setPageSize}
+        itemLabel="solicitudes"
+      />
 
       {/* Modal: Register / Edit SIESA Code */}
       {editingItem && (
