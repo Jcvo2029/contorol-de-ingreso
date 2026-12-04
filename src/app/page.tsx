@@ -100,7 +100,13 @@ export default function LoginPage() {
       
       setSuccess(true);
       setLoading(false);
-      router.push(fbEmailLower === 'almacen@contexsas.com' || role === 'Almacén' ? '/dashboard/firmas' : '/dashboard');
+      router.push(
+        fbEmailLower === 'almacen@contexsas.com' || role === 'Almacén'
+          ? '/dashboard/firmas'
+          : role === 'Marquillas'
+            ? '/dashboard/marquillas'
+            : '/dashboard'
+      );
 
     } catch (err: any) {
       console.error('Login error:', err.code, err.message);

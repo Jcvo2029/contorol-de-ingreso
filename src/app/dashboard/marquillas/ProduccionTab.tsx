@@ -1,0 +1,422 @@
+"use client";
+import React, { useState, useMemo } from 'react';
+import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { db } from '@/lib/firebase';
+import { MarquillaArea, MarquillaPresentacion, MarquillaProduccion } from './types';
+
+interface Props {
+  produccion: MarquillaProduccion[];
+  userName: string;
+}
+
+function todayStr() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export default function ProduccionTab({ produccion, userName }: Props) {
+  const [showForm, setShowForm] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  // Filters
+  const [monthFilter, setMonthFilter] = useState(todayStr().slice(0, 7)); // YYYY-MM or ''
+  const [areaFilter, setAreaFilter] = useState<'Todas' | MarquillaArea>('Todas');
+  const [search, setSearch] = useState('');
+
+  // Direct production form
+  const [fecha, setFecha] = useState(todayStr());
+  const [area, setArea] = useState<MarquillaArea>('Toalla');
+  const [pedido, setPedido] = useState('LINEA');
+  const [marquilla, setMarquilla] = useState('');
+  const [medida, setMedida] = useState('');
+  const [lote, setLote] = useState('');
+  const [cantidad, setCantidad] = useState('');
+  const [presentacion, setPresentacion] = useState<MarquillaPresentacion>('Cortadas');
+  const [entregadoAlmacen, setEntregadoAlmacen] = useState(true);
+  const [observacion, setObservacion] = useState('');
+
+  const filtered = useMemo(() => {
+    const q = search.toLowerCase().trim();
+    return produccion.filter((p) => {
+      if (monthFilter && !(p.fecha || '').startsWith(monthFilter)) return false;
+      if (areaFilter !== 'Todas' && p.area !== areaFilter) return false;
+      if (!q) return true;
+      return (
+        (p.marquilla || '').toLowerCase().includes(q) ||
+        (p.medida || '').toLowerCase().includes(q) ||
+        (p.lote || '').toLowerCase().includes(q) ||
+        (p.pedido || '').toLowerCase().includes(q) ||
+        (p.observacion || '').toLowerCase().includes(q)
+      );
+    });
+  }, [produccion, monthFilter, areaFilter, search]);
+
+  // Group by date descending
+  const groupedByDate = useMemo(() => {
+    const map = new Map<string, MarquillaProduccion[]>();
+    filtered.forEach((p) => {
+      const key = p.fecha || 'Sin fecha';
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(p);
+    });
+    return Array.from(map.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+  }, [filtered]);
+
+  const totals = useMemo(() => {
+    let total = 0;
+    let toalla = 0;
+    let hamaca = 0;
+    let maquila = 0;
+    filtered.forEach((p) => {
+      const c = Number(p.cantidad) || 0;
+      total += c;
+      if (p.area === 'Toalla') toalla += c;
+      else if (p.area === 'Hamaca') hamaca += c;
+      else maquila += c;
+    });
+    return { total, toalla, hamaca, maquila };
+  }, [filtered]);
+
+  const handleCreateDirect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const qty = Number(cantidad);
+    if (!marquilla.trim() || !qty || qty <= 0) {
+      alert('Ingresa la marquilla y una cantidad válida.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await addDoc(collection(db, 'marquillas_produccion'), {
+        fecha: fecha || todayStr(),
+        area,
+        pedido: pedido.trim() || 'LINEA',
+        marquilla: marquilla.trim().toUpperCase(),
+        medida: medida.trim(),
+        lote: lote.trim(),
+        cantidad: qty,
+        presentacion,
+        entregadoAlmacen,
+        fechaEntregaAlmacen: entregadoAlmacen ? (fecha || todayStr()) : '',
+        observacion: observacion.trim(),
+        registradoPor: userName,
+        createdAt: serverTimestamp(),
+      });
+      setMarquilla('');
+      setMedida('');
+      setLote('');
+      setCantidad('');
+      setObservacion('');
+      setShowForm(false);
+    } catch (err: any) {
+      alert('Error registrando producción: ' + (err.message || 'Error'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleAlmacen = async (item: MarquillaProduccion) => {
+    const next = !item.entregadoAlmacen;
+    try {
+      await updateDoc(doc(db, 'marquillas_produccion', item.id), {
+        entregadoAlmacen: next,
+        fechaEntregaAlmacen: next ? todayStr() : '',
+      });
+    } catch (err: any) {
+      alert('Error actualizando estado de Almacén: ' + (err.message || 'Error'));
+    }
+  };
+
+  const handleDelete = async (item: MarquillaProduccion) => {
+    if (!confirm(`¿Eliminar este registro de producción (${item.cantidad} uds de ${item.marquilla})?`)) return;
+    try {
+      await deleteDoc(doc(db, 'marquillas_produccion', item.id));
+    } catch (err: any) {
+      alert('Error eliminando registro: ' + (err.message || 'Error'));
+    }
+  };
+
+  const handleExportCsv = () => {
+    const headers = ['Fecha', 'Área', 'Pedido', 'Marquilla', 'Medida', 'Lote', 'Presentación', 'Cantidad', 'Entregado a Almacén', 'Fecha Entrega', 'Observación'];
+    const rows = filtered.map((p) =>
+      [
+        p.fecha, p.area, p.pedido, p.marquilla, p.medida, p.lote,
+        p.presentacion, p.cantidad, p.entregadoAlmacen ? 'Sí' : 'Pendiente',
+        p.fechaEntregaAlmacen || '', p.observacion || '',
+      ]
+        .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
+        .join(',')
+    );
+    const csv = '\uFEFF' + [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `relacion_diaria_marquillas_${monthFilter || 'historico'}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="mq-card">
+      <div className="mq-card-header">
+        <h3>
+          <i className="fa-solid fa-chart-column" style={{ color: '#209D88' }}></i>
+          Relación Diaria de Producción de Marquillas
+        </h3>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button type="button" className="mq-btn" onClick={handleExportCsv}>
+            <i className="fa-solid fa-file-excel" style={{ color: '#059669' }}></i> Exportar CSV
+          </button>
+          <button
+            type="button"
+            className="mq-btn mq-btn-primary"
+            onClick={() => setShowForm((v) => !v)}
+          >
+            <i className={`fa-solid ${showForm ? 'fa-xmark' : 'fa-plus'}`}></i>
+            {showForm ? 'Cancelar' : 'Registrar Producción Directa'}
+          </button>
+        </div>
+      </div>
+
+      {showForm && (
+        <form onSubmit={handleCreateDirect} className="mq-form-box">
+          <div className="mq-form-grid">
+            <div className="mq-field">
+              <label>Fecha *</label>
+              <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} required />
+            </div>
+            <div className="mq-field">
+              <label>Área / Línea *</label>
+              <select value={area} onChange={(e) => setArea(e.target.value as MarquillaArea)}>
+                <option value="Toalla">Toalla</option>
+                <option value="Hamaca">Hamaca</option>
+                <option value="Maquila / Otras">Maquila / Otras</option>
+              </select>
+            </div>
+            <div className="mq-field">
+              <label>Pedido</label>
+              <input type="text" value={pedido} onChange={(e) => setPedido(e.target.value)} placeholder="LINEA / N°" />
+            </div>
+            <div className="mq-field">
+              <label>Marquilla / Referencia *</label>
+              <input type="text" value={marquilla} onChange={(e) => setMarquilla(e.target.value)} required placeholder="Ej: ANDU, TELARY..." />
+            </div>
+            <div className="mq-field">
+              <label>Medida</label>
+              <input type="text" value={medida} onChange={(e) => setMedida(e.target.value)} placeholder="Ej: 35*60" />
+            </div>
+            <div className="mq-field">
+              <label>Lote</label>
+              <input type="text" value={lote} onChange={(e) => setLote(e.target.value)} placeholder="Opcional" />
+            </div>
+            <div className="mq-field">
+              <label>Cantidad Producida *</label>
+              <input type="number" min="1" value={cantidad} onChange={(e) => setCantidad(e.target.value)} required />
+            </div>
+            <div className="mq-field">
+              <label>Presentación</label>
+              <select value={presentacion} onChange={(e) => setPresentacion(e.target.value as MarquillaPresentacion)}>
+                <option value="Cortadas">Cortadas</option>
+                <option value="Rollo">Rollo</option>
+                <option value="Mixto">Mixto</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="mq-field" style={{ marginBottom: '12px' }}>
+            <label>Observación</label>
+            <input type="text" value={observacion} onChange={(e) => setObservacion(e.target.value)} placeholder="Nota de entrega..." />
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.88rem', fontWeight: 600, cursor: 'pointer' }}>
+              <input type="checkbox" checked={entregadoAlmacen} onChange={(e) => setEntregadoAlmacen(e.target.checked)} />
+              Entregado a Almacén
+            </label>
+            <button type="submit" className="mq-btn mq-btn-success" disabled={saving}>
+              <i className="fa-solid fa-check"></i> {saving ? 'Guardando...' : 'Guardar Registro'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Toolbar */}
+      <div className="mq-toolbar">
+        <div className="mq-search">
+          <i className="fa-solid fa-magnifying-glass"></i>
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Buscar marquilla, medida, lote o nota..."
+          />
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <label style={{ fontSize: '0.82rem', fontWeight: 600, color: '#475569' }}>Mes:</label>
+          <input
+            type="month"
+            value={monthFilter}
+            onChange={(e) => setMonthFilter(e.target.value)}
+            style={{ padding: '7px 10px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
+          />
+          {monthFilter && (
+            <button type="button" className="mq-btn mq-btn-sm" onClick={() => setMonthFilter('')}>
+              Ver Todos
+            </button>
+          )}
+        </div>
+
+        <div className="mq-pills">
+          {(['Todas', 'Toalla', 'Hamaca', 'Maquila / Otras'] as const).map((a) => (
+            <button
+              key={a}
+              type="button"
+              className={`mq-pill ${areaFilter === a ? 'active' : ''}`}
+              onClick={() => setAreaFilter(a)}
+            >
+              {a}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Totals Banner */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+          gap: '12px',
+          marginBottom: '18px',
+        }}
+      >
+        <div style={{ background: '#0f172a', color: 'white', borderRadius: '10px', padding: '12px 16px' }}>
+          <div style={{ fontSize: '0.72rem', opacity: 0.75, textTransform: 'uppercase' }}>
+            Total {monthFilter || 'Histórico'}
+          </div>
+          <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#CFE114' }}>
+            {totals.total.toLocaleString('es-CO')} uds
+          </div>
+        </div>
+        <div style={{ background: '#eff6ff', borderRadius: '10px', padding: '12px 16px' }}>
+          <div style={{ fontSize: '0.72rem', color: '#1d4ed8', fontWeight: 700, textTransform: 'uppercase' }}>Toalla</div>
+          <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1e3a8a' }}>
+            {totals.toalla.toLocaleString('es-CO')}
+          </div>
+        </div>
+        <div style={{ background: '#fdf2f8', borderRadius: '10px', padding: '12px 16px' }}>
+          <div style={{ fontSize: '0.72rem', color: '#be185d', fontWeight: 700, textTransform: 'uppercase' }}>Hamaca</div>
+          <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#831843' }}>
+            {totals.hamaca.toLocaleString('es-CO')}
+          </div>
+        </div>
+        <div style={{ background: '#f5f3ff', borderRadius: '10px', padding: '12px 16px' }}>
+          <div style={{ fontSize: '0.72rem', color: '#6d28d9', fontWeight: 700, textTransform: 'uppercase' }}>Maquila / Otras</div>
+          <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#4c1d95' }}>
+            {totals.maquila.toLocaleString('es-CO')}
+          </div>
+        </div>
+      </div>
+
+      {/* Grouped Daily Production Tables */}
+      {groupedByDate.length > 0 ? (
+        groupedByDate.map(([dateKey, items]) => {
+          const dayTotal = items.reduce((s, it) => s + (Number(it.cantidad) || 0), 0);
+          return (
+            <div className="prod-day-group" key={dateKey}>
+              <div className="prod-day-header">
+                <span>
+                  <i className="fa-regular fa-calendar" style={{ marginRight: '7px', color: '#0f766e' }}></i>
+                  {dateKey}
+                </span>
+                <span style={{ color: '#0f766e' }}>
+                  Subtotal del día: {dayTotal.toLocaleString('es-CO')} marquillas ({items.length}{' '}
+                  {items.length === 1 ? 'ítem' : 'ítems'})
+                </span>
+              </div>
+              <div className="mq-table-wrap">
+                <table className="mq-table">
+                  <thead>
+                    <tr>
+                      <th>Área</th>
+                      <th>Marquilla / Referencia</th>
+                      <th>Medida / Lote</th>
+                      <th>Presentación</th>
+                      <th style={{ textAlign: 'right' }}>Cantidad</th>
+                      <th>Entrega a Almacén</th>
+                      <th style={{ textAlign: 'center' }}>Acción</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {items.map((p) => (
+                      <tr key={p.id}>
+                        <td>
+                          <span
+                            className={`mq-badge ${
+                              p.area === 'Toalla'
+                                ? 'badge-toalla'
+                                : p.area === 'Hamaca'
+                                  ? 'badge-hamaca'
+                                  : 'badge-maquila'
+                            }`}
+                          >
+                            {p.area}
+                          </span>
+                        </td>
+                        <td>
+                          <strong>{p.marquilla}</strong>
+                          {p.observacion && (
+                            <div style={{ fontSize: '0.76rem', color: '#64748b', fontStyle: 'italic' }}>
+                              {p.observacion}
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          {p.medida || '---'}
+                          {p.lote && <div style={{ fontSize: '0.75rem', color: '#64748b' }}>Lote: {p.lote}</div>}
+                        </td>
+                        <td>{p.presentacion}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 800 }}>
+                          {(p.cantidad || 0).toLocaleString('es-CO')}
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className={`mq-btn mq-btn-sm ${p.entregadoAlmacen ? 'mq-btn-success' : ''}`}
+                            onClick={() => toggleAlmacen(p)}
+                            title="Clic para cambiar estado de entrega a Almacén"
+                          >
+                            <i className={`fa-solid ${p.entregadoAlmacen ? 'fa-check' : 'fa-clock'}`}></i>
+                            {p.entregadoAlmacen
+                              ? `Entregado${p.fechaEntregaAlmacen ? ` (${p.fechaEntregaAlmacen})` : ''}`
+                              : 'Pendiente Almacén'}
+                          </button>
+                        </td>
+                        <td style={{ textAlign: 'center' }}>
+                          <button
+                            type="button"
+                            className="mq-btn mq-btn-sm mq-btn-danger"
+                            onClick={() => handleDelete(p)}
+                            title="Eliminar registro"
+                          >
+                            <i className="fa-solid fa-trash"></i>
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })
+      ) : (
+        <div style={{ textAlign: 'center', padding: '40px 20px', color: '#64748b' }}>
+          No hay registros de producción para el período seleccionado. Al producir una requisición en la pestaña{' '}
+          <strong>Requisiciones</strong>, se agregará aquí automáticamente.
+        </div>
+      )}
+    </div>
+  );
+}
+

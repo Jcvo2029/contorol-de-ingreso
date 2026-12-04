@@ -74,12 +74,17 @@ export default function Navbar() {
     return () => unsubscribe();
   }, [router]);
 
-  // Enforce route restriction: almacen@contexsas.com can ONLY access /dashboard/firmas
+  // Enforce route restrictions for single-module roles (Almacén and Marquillas)
   useEffect(() => {
     if (!user) return;
     const isAlmacen = user.email.toLowerCase() === ALMACEN_EMAIL || user.role === 'Almacén';
     if (isAlmacen && pathname !== '/dashboard/firmas') {
       router.replace('/dashboard/firmas');
+      return;
+    }
+    const isMarquillas = user.role === 'Marquillas';
+    if (isMarquillas && pathname !== '/dashboard/marquillas') {
+      router.replace('/dashboard/marquillas');
     }
   }, [user, pathname, router]);
 
@@ -93,13 +98,16 @@ export default function Navbar() {
   if (!user) return null;
 
   const isAlmacenUser = user.email.toLowerCase() === ALMACEN_EMAIL || user.role === 'Almacén';
+  const isMarquillasUser = user.role === 'Marquillas';
+  const isSingleModuleUser = isAlmacenUser || isMarquillasUser;
+  const homeHref = isAlmacenUser ? '/dashboard/firmas' : isMarquillasUser ? '/dashboard/marquillas' : '/dashboard';
   const isActive = (path: string) => pathname === path;
 
   return (
     <nav className="navbar">
       <div className="navbar-header">
         <div className="nav-brand">
-          <Link href={isAlmacenUser ? '/dashboard/firmas' : '/dashboard'}>
+          <Link href={homeHref}>
             <Image 
               src="/img/logo-contexsas.png" 
               alt="Contexsas Logo"
@@ -131,6 +139,14 @@ export default function Navbar() {
               onClick={() => setMenuOpen(false)}
             >
               <i className="fa-solid fa-file-signature"></i> Salida de Insumos
+            </Link>
+          ) : isMarquillasUser ? (
+            <Link 
+              href="/dashboard/marquillas" 
+              className={isActive('/dashboard/marquillas') ? 'active' : ''}
+              onClick={() => setMenuOpen(false)}
+            >
+              <i className="fa-solid fa-tags"></i> Marquillas
             </Link>
           ) : (
             <>
@@ -170,6 +186,13 @@ export default function Navbar() {
                     onClick={() => setMenuOpen(false)}
                   >
                     <i className="fa-solid fa-file-signature"></i> Firmas Insumos
+                  </Link>
+                  <Link 
+                    href="/dashboard/marquillas" 
+                    className={isActive('/dashboard/marquillas') ? 'active' : ''}
+                    onClick={() => setMenuOpen(false)}
+                  >
+                    <i className="fa-solid fa-tags"></i> Marquillas
                   </Link>
                   <Link 
                     href="/dashboard/registros" 
@@ -237,7 +260,7 @@ export default function Navbar() {
         </div>
 
         <div className="user-profile">
-          {isAlmacenUser ? (
+          {isSingleModuleUser ? (
             <>
               <div className="user-info" style={{ cursor: 'default' }}>
                 <span className="user-name" style={{ color: 'var(--primary, #eab308)' }}>{user.name}</span>

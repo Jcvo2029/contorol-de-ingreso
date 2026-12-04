@@ -123,6 +123,15 @@ export default function DashboardPage() {
           console.error('Error fetching persona:', err);
         }
 
+        if (role === 'Almacén') {
+          router.replace('/dashboard/firmas');
+          return;
+        }
+        if (role === 'Marquillas') {
+          router.replace('/dashboard/marquillas');
+          return;
+        }
+
         const sessionUser = {
           uid: fbUser.uid,
           name: name,
