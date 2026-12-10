@@ -4,6 +4,7 @@ import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from '
 import { db } from '@/lib/firebase';
 import PaginationBar from './PaginationBar';
 import {
+  DestinoEntrega,
   MarquillaArea,
   MarquillaPresentacion,
   MarquillaPrioridad,
@@ -17,7 +18,8 @@ interface Props {
 }
 
 function todayStr() {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 export default function RequisicionesTab({ requisiciones, userName }: Props) {
@@ -53,7 +55,7 @@ export default function RequisicionesTab({ requisiciones, userName }: Props) {
   const [producingItem, setProducingItem] = useState<MarquillaRequisicion | null>(null);
   const [prodCantidad, setProdCantidad] = useState('');
   const [prodFecha, setProdFecha] = useState(todayStr());
-  const [prodEntregadoAlmacen, setProdEntregadoAlmacen] = useState(true);
+  const [prodDestinoEntrega, setProdDestinoEntrega] = useState<DestinoEntrega>('Pendiente');
   const [prodObs, setProdObs] = useState('');
   const [savingProd, setSavingProd] = useState(false);
 
@@ -121,7 +123,7 @@ export default function RequisicionesTab({ requisiciones, userName }: Props) {
     setProducingItem(item);
     setProdCantidad(String(faltante > 0 ? faltante : item.cantidadSolicitada || ''));
     setProdFecha(todayStr());
-    setProdEntregadoAlmacen(true);
+    setProdDestinoEntrega('Pendiente');
     setProdObs('');
   };
 
@@ -146,8 +148,11 @@ export default function RequisicionesTab({ requisiciones, userName }: Props) {
       });
 
       // 2. Automatically log into Producción Diaria (no double entry!)
+      const clickDay = todayStr();
+      const isAlmacen = prodDestinoEntrega === 'Almacén';
+      const isDeliveredNow = prodDestinoEntrega !== 'Pendiente';
       await addDoc(collection(db, 'marquillas_produccion'), {
-        fecha: prodFecha || todayStr(),
+        fecha: prodFecha || clickDay,
         area: producingItem.area,
         pedido: producingItem.pedido || 'LINEA',
         marquilla: producingItem.marquilla,
@@ -156,8 +161,10 @@ export default function RequisicionesTab({ requisiciones, userName }: Props) {
         cantidad: qty,
         presentacion: producingItem.presentacion || 'Cortadas',
         requisicionId: producingItem.id,
-        entregadoAlmacen: prodEntregadoAlmacen,
-        fechaEntregaAlmacen: prodEntregadoAlmacen ? (prodFecha || todayStr()) : '',
+        destinoEntrega: prodDestinoEntrega,
+        fechaEntrega: isDeliveredNow ? clickDay : '',
+        entregadoAlmacen: isAlmacen,
+        fechaEntregaAlmacen: isAlmacen ? clickDay : '',
         observacion: prodObs.trim() || producingItem.observacion || '',
         registradoPor: userName,
         createdAt: serverTimestamp(),
@@ -647,25 +654,17 @@ export default function RequisicionesTab({ requisiciones, userName }: Props) {
               />
             </div>
 
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                fontSize: '0.88rem',
-                fontWeight: 600,
-                color: '#1e293b',
-                marginBottom: '18px',
-                cursor: 'pointer',
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={prodEntregadoAlmacen}
-                onChange={(e) => setProdEntregadoAlmacen(e.target.checked)}
-              />
-              Marcar como entregadas a Almacén hoy
-            </label>
+            <div className="mq-field" style={{ marginBottom: '18px' }}>
+              <label>Estado de Entrega</label>
+              <select
+                value={prodDestinoEntrega}
+                onChange={(e) => setProdDestinoEntrega(e.target.value as DestinoEntrega)}
+              >
+                <option value="Pendiente">Pendiente por entregar (marcar luego el día real de entrega)</option>
+                <option value="Almacén">Entregado a Almacén hoy ({todayStr()})</option>
+                <option value="Producción">Entregado directo a Producción hoy ({todayStr()})</option>
+              </select>
+            </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
               <button type="button" className="mq-btn" onClick={() => setProducingItem(null)}>

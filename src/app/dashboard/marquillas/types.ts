@@ -2,6 +2,7 @@ export type MarquillaArea = 'Toalla' | 'Hamaca' | 'Maquila / Otras';
 export type MarquillaPresentacion = 'Rollo' | 'Cortadas' | 'Mixto';
 export type MarquillaPrioridad = 'Normal' | 'Prioridad';
 export type RequisicionEstado = 'Pendiente' | 'Parcial' | 'Cumplido' | 'Cancelado';
+export type DestinoEntrega = 'Pendiente' | 'Almacén' | 'Producción';
 
 export interface MarquillaRequisicion {
   id: string;
@@ -36,6 +37,8 @@ export interface MarquillaProduccion {
   requisicionId?: string;
   entregadoAlmacen: boolean;
   fechaEntregaAlmacen?: string;
+  destinoEntrega?: DestinoEntrega;
+  fechaEntrega?: string;
   observacion?: string;
   registradoPor?: string;
   createdAt?: any;

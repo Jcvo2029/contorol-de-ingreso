@@ -3,7 +3,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import PaginationBar from './PaginationBar';
-import { MarquillaArea, MarquillaPresentacion, MarquillaProduccion } from './types';
+import { DestinoEntrega, MarquillaArea, MarquillaPresentacion, MarquillaProduccion } from './types';
 
 interface Props {
   produccion: MarquillaProduccion[];
@@ -11,7 +11,18 @@ interface Props {
 }
 
 function todayStr() {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function resolveEntrega(item: MarquillaProduccion): { destino: DestinoEntrega; fecha: string } {
+  const destino: DestinoEntrega = item.destinoEntrega
+    ? item.destinoEntrega
+    : item.entregadoAlmacen
+      ? 'Almacén'
+      : 'Pendiente';
+  const fecha = item.fechaEntrega || item.fechaEntregaAlmacen || '';
+  return { destino, fecha };
 }
 
 export default function ProduccionTab({ produccion, userName }: Props) {
@@ -21,13 +32,14 @@ export default function ProduccionTab({ produccion, userName }: Props) {
   // Filters & pagination (by day groups)
   const [monthFilter, setMonthFilter] = useState(todayStr().slice(0, 7)); // YYYY-MM or ''
   const [areaFilter, setAreaFilter] = useState<'Todas' | MarquillaArea>('Todas');
+  const [entregaFilter, setEntregaFilter] = useState<'Todas' | DestinoEntrega>('Todas');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(5);
 
   useEffect(() => {
     setPage(1);
-  }, [monthFilter, areaFilter, search]);
+  }, [monthFilter, areaFilter, entregaFilter, search]);
 
   // Direct production form
   const [fecha, setFecha] = useState(todayStr());
@@ -38,7 +50,7 @@ export default function ProduccionTab({ produccion, userName }: Props) {
   const [lote, setLote] = useState('');
   const [cantidad, setCantidad] = useState('');
   const [presentacion, setPresentacion] = useState<MarquillaPresentacion>('Cortadas');
-  const [entregadoAlmacen, setEntregadoAlmacen] = useState(true);
+  const [destinoEntrega, setDestinoEntrega] = useState<DestinoEntrega>('Pendiente');
   const [observacion, setObservacion] = useState('');
 
   const filtered = useMemo(() => {
@@ -46,6 +58,7 @@ export default function ProduccionTab({ produccion, userName }: Props) {
     return produccion.filter((p) => {
       if (monthFilter && !(p.fecha || '').startsWith(monthFilter)) return false;
       if (areaFilter !== 'Todas' && p.area !== areaFilter) return false;
+      if (entregaFilter !== 'Todas' && resolveEntrega(p).destino !== entregaFilter) return false;
       if (!q) return true;
       return (
         (p.marquilla || '').toLowerCase().includes(q) ||
@@ -55,7 +68,7 @@ export default function ProduccionTab({ produccion, userName }: Props) {
         (p.observacion || '').toLowerCase().includes(q)
       );
     });
-  }, [produccion, monthFilter, areaFilter, search]);
+  }, [produccion, monthFilter, areaFilter, entregaFilter, search]);
 
   // Group by date descending
   const groupedByDate = useMemo(() => {
@@ -93,8 +106,11 @@ export default function ProduccionTab({ produccion, userName }: Props) {
 
     setSaving(true);
     try {
+      const clickDay = todayStr();
+      const isAlmacen = destinoEntrega === 'Almacén';
+      const isDelivered = destinoEntrega !== 'Pendiente';
       await addDoc(collection(db, 'marquillas_produccion'), {
-        fecha: fecha || todayStr(),
+        fecha: fecha || clickDay,
         area,
         pedido: pedido.trim() || 'LINEA',
         marquilla: marquilla.trim().toUpperCase(),
@@ -102,8 +118,10 @@ export default function ProduccionTab({ produccion, userName }: Props) {
         lote: lote.trim(),
         cantidad: qty,
         presentacion,
-        entregadoAlmacen,
-        fechaEntregaAlmacen: entregadoAlmacen ? (fecha || todayStr()) : '',
+        destinoEntrega,
+        fechaEntrega: isDelivered ? clickDay : '',
+        entregadoAlmacen: isAlmacen,
+        fechaEntregaAlmacen: isAlmacen ? clickDay : '',
         observacion: observacion.trim(),
         registradoPor: userName,
         createdAt: serverTimestamp(),
@@ -113,6 +131,7 @@ export default function ProduccionTab({ produccion, userName }: Props) {
       setLote('');
       setCantidad('');
       setObservacion('');
+      setDestinoEntrega('Pendiente');
       setShowForm(false);
     } catch (err: any) {
       alert('Error registrando producción: ' + (err.message || 'Error'));
@@ -121,15 +140,33 @@ export default function ProduccionTab({ produccion, userName }: Props) {
     }
   };
 
-  const toggleAlmacen = async (item: MarquillaProduccion) => {
-    const next = !item.entregadoAlmacen;
+  const handleMarkEntrega = async (item: MarquillaProduccion, destino: DestinoEntrega) => {
+    const clickDay = todayStr(); // Captura siempre el día exacto en que se hace clic
     try {
-      await updateDoc(doc(db, 'marquillas_produccion', item.id), {
-        entregadoAlmacen: next,
-        fechaEntregaAlmacen: next ? todayStr() : '',
-      });
+      if (destino === 'Pendiente') {
+        await updateDoc(doc(db, 'marquillas_produccion', item.id), {
+          destinoEntrega: 'Pendiente',
+          fechaEntrega: '',
+          entregadoAlmacen: false,
+          fechaEntregaAlmacen: '',
+        });
+      } else if (destino === 'Almacén') {
+        await updateDoc(doc(db, 'marquillas_produccion', item.id), {
+          destinoEntrega: 'Almacén',
+          fechaEntrega: clickDay,
+          entregadoAlmacen: true,
+          fechaEntregaAlmacen: clickDay,
+        });
+      } else {
+        await updateDoc(doc(db, 'marquillas_produccion', item.id), {
+          destinoEntrega: 'Producción',
+          fechaEntrega: clickDay,
+          entregadoAlmacen: false,
+          fechaEntregaAlmacen: '',
+        });
+      }
     } catch (err: any) {
-      alert('Error actualizando estado de Almacén: ' + (err.message || 'Error'));
+      alert('Error actualizando entrega: ' + (err.message || 'Error'));
     }
   };
 
@@ -143,16 +180,18 @@ export default function ProduccionTab({ produccion, userName }: Props) {
   };
 
   const handleExportCsv = () => {
-    const headers = ['Fecha', 'Área', 'Pedido', 'Marquilla', 'Medida', 'Lote', 'Presentación', 'Cantidad', 'Entregado a Almacén', 'Fecha Entrega', 'Observación'];
-    const rows = filtered.map((p) =>
-      [
+    const headers = ['Fecha Producción', 'Área', 'Pedido', 'Marquilla', 'Medida', 'Lote', 'Presentación', 'Cantidad', 'Destino Entrega', 'Fecha Entrega', 'Observación'];
+    const rows = filtered.map((p) => {
+      const ent = resolveEntrega(p);
+      return [
         p.fecha, p.area, p.pedido, p.marquilla, p.medida, p.lote,
-        p.presentacion, p.cantidad, p.entregadoAlmacen ? 'Sí' : 'Pendiente',
-        p.fechaEntregaAlmacen || '', p.observacion || '',
+        p.presentacion, p.cantidad,
+        ent.destino === 'Producción' ? 'Directo a Producción' : ent.destino,
+        ent.fecha, p.observacion || '',
       ]
         .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
-        .join(',')
-    );
+        .join(',');
+    });
     const csv = '\uFEFF' + [headers.join(','), ...rows].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -240,11 +279,15 @@ export default function ProduccionTab({ produccion, userName }: Props) {
             <input type="text" value={observacion} onChange={(e) => setObservacion(e.target.value)} placeholder="Nota de entrega..." />
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.88rem', fontWeight: 600, cursor: 'pointer' }}>
-              <input type="checkbox" checked={entregadoAlmacen} onChange={(e) => setEntregadoAlmacen(e.target.checked)} />
-              Entregado a Almacén
-            </label>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '12px' }}>
+            <div className="mq-field" style={{ minWidth: '280px', flex: 1 }}>
+              <label>Estado de Entrega</label>
+              <select value={destinoEntrega} onChange={(e) => setDestinoEntrega(e.target.value as DestinoEntrega)}>
+                <option value="Pendiente">Pendiente por entregar (marcar luego el día real)</option>
+                <option value="Almacén">Entregado a Almacén hoy ({todayStr()})</option>
+                <option value="Producción">Entregado directo a Producción hoy ({todayStr()})</option>
+              </select>
+            </div>
             <button type="submit" className="mq-btn mq-btn-success" disabled={saving}>
               <i className="fa-solid fa-check"></i> {saving ? 'Guardando...' : 'Guardar Registro'}
             </button>
@@ -288,6 +331,19 @@ export default function ProduccionTab({ produccion, userName }: Props) {
               onClick={() => setAreaFilter(a)}
             >
               {a}
+            </button>
+          ))}
+        </div>
+
+        <div className="mq-pills">
+          {(['Todas', 'Pendiente', 'Almacén', 'Producción'] as const).map((ent) => (
+            <button
+              key={ent}
+              type="button"
+              className={`mq-pill ${entregaFilter === ent ? 'active' : ''}`}
+              onClick={() => setEntregaFilter(ent)}
+            >
+              {ent === 'Todas' ? 'Entrega: Todas' : ent === 'Producción' ? 'Directo Producción' : ent}
             </button>
           ))}
         </div>
@@ -355,12 +411,14 @@ export default function ProduccionTab({ produccion, userName }: Props) {
                       <th>Medida / Lote</th>
                       <th>Presentación</th>
                       <th style={{ textAlign: 'right' }}>Cantidad</th>
-                      <th>Entrega a Almacén</th>
+                      <th>Entrega</th>
                       <th style={{ textAlign: 'center' }}>Acción</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {items.map((p) => (
+                    {items.map((p) => {
+                      const entrega = resolveEntrega(p);
+                      return (
                       <tr key={p.id}>
                         <td>
                           <span
@@ -392,17 +450,48 @@ export default function ProduccionTab({ produccion, userName }: Props) {
                           {(p.cantidad || 0).toLocaleString('es-CO')}
                         </td>
                         <td>
-                          <button
-                            type="button"
-                            className={`mq-btn mq-btn-sm ${p.entregadoAlmacen ? 'mq-btn-success' : ''}`}
-                            onClick={() => toggleAlmacen(p)}
-                            title="Clic para cambiar estado de entrega a Almacén"
-                          >
-                            <i className={`fa-solid ${p.entregadoAlmacen ? 'fa-check' : 'fa-clock'}`}></i>
-                            {p.entregadoAlmacen
-                              ? `Entregado${p.fechaEntregaAlmacen ? ` (${p.fechaEntregaAlmacen})` : ''}`
-                              : 'Pendiente Almacén'}
-                          </button>
+                          {entrega.destino === 'Pendiente' ? (
+                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="mq-btn mq-btn-sm mq-btn-success"
+                                onClick={() => handleMarkEntrega(p, 'Almacén')}
+                                title={`Marcar entregado a Almacén hoy (${todayStr()})`}
+                              >
+                                <i className="fa-solid fa-warehouse"></i> Entregar a Almacén
+                              </button>
+                              <button
+                                type="button"
+                                className="mq-btn mq-btn-sm mq-btn-indigo"
+                                onClick={() => handleMarkEntrega(p, 'Producción')}
+                                title={`Marcar entregado directo a Producción hoy (${todayStr()})`}
+                              >
+                                <i className="fa-solid fa-industry"></i> Directo a Producción
+                              </button>
+                            </div>
+                          ) : (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                              <span
+                                className={`mq-badge ${
+                                  entrega.destino === 'Almacén' ? 'badge-cumplido' : 'badge-toalla'
+                                }`}
+                                style={{ padding: '5px 10px', fontSize: '0.78rem' }}
+                              >
+                                <i className={`fa-solid ${entrega.destino === 'Almacén' ? 'fa-warehouse' : 'fa-industry'}`}></i>{' '}
+                                {entrega.destino === 'Almacén' ? 'Almacén' : 'Directo a Producción'}
+                                {entrega.fecha ? ` (${entrega.fecha})` : ''}
+                              </span>
+                              <button
+                                type="button"
+                                className="mq-btn mq-btn-sm"
+                                onClick={() => handleMarkEntrega(p, 'Pendiente')}
+                                title="Deshacer entrega (volver a pendiente)"
+                                style={{ padding: '4px 7px' }}
+                              >
+                                <i className="fa-solid fa-rotate-left"></i>
+                              </button>
+                            </div>
+                          )}
                         </td>
                         <td style={{ textAlign: 'center' }}>
                           <button
@@ -415,7 +504,8 @@ export default function ProduccionTab({ produccion, userName }: Props) {
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
