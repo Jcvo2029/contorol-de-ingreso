@@ -100,3 +100,15 @@ export interface MarquillaAprobacion {
   createdAt?: any;
 }
 
+export interface MarquillaReferencia {
+  id: string;
+  referencia: string;
+  area: MarquillaArea;
+  medida: string;
+  presentacion: MarquillaPresentacion;
+  codigoSiesa: string;
+  composicion: string;
+  observacion?: string;
+  creadoPor?: string;
+  createdAt?: any;
+}

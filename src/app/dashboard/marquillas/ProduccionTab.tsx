@@ -3,10 +3,11 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import PaginationBar from './PaginationBar';
-import { DestinoEntrega, MarquillaArea, MarquillaPresentacion, MarquillaProduccion } from './types';
+import { DestinoEntrega, MarquillaArea, MarquillaPresentacion, MarquillaProduccion, MarquillaReferencia } from './types';
 
 interface Props {
   produccion: MarquillaProduccion[];
+  referencias: MarquillaReferencia[];
   userName: string;
 }
 
@@ -25,7 +26,7 @@ function resolveEntrega(item: MarquillaProduccion): { destino: DestinoEntrega; f
   return { destino, fecha };
 }
 
-export default function ProduccionTab({ produccion, userName }: Props) {
+export default function ProduccionTab({ produccion, referencias, userName }: Props) {
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -250,7 +251,33 @@ export default function ProduccionTab({ produccion, userName }: Props) {
             </div>
             <div className="mq-field">
               <label>Marquilla / Referencia *</label>
-              <input type="text" value={marquilla} onChange={(e) => setMarquilla(e.target.value)} required placeholder="Ej: ANDU, TELARY..." />
+              <input
+                type="text"
+                list="catalogo-referencias-prod"
+                value={marquilla}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setMarquilla(val);
+                  const found = referencias.find(
+                    (r) =>
+                      `${r.referencia}${r.medida ? ` (${r.medida})` : ''}` === val ||
+                      r.referencia.toUpperCase() === val.trim().toUpperCase()
+                  );
+                  if (found) {
+                    setMarquilla(found.referencia);
+                    if (found.medida) setMedida(found.medida);
+                    if (found.presentacion) setPresentacion(found.presentacion);
+                    setArea(found.area);
+                  }
+                }}
+                required
+                placeholder="Ej: ANDU, TELARY..."
+              />
+              <datalist id="catalogo-referencias-prod">
+                {referencias.map((r) => (
+                  <option key={r.id} value={`${r.referencia}${r.medida ? ` (${r.medida})` : ''}`} />
+                ))}
+              </datalist>
             </div>
             <div className="mq-field">
               <label>Medida</label>

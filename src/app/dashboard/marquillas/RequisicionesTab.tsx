@@ -8,12 +8,14 @@ import {
   MarquillaArea,
   MarquillaPresentacion,
   MarquillaPrioridad,
+  MarquillaReferencia,
   MarquillaRequisicion,
   RequisicionEstado,
 } from './types';
 
 interface Props {
   requisiciones: MarquillaRequisicion[];
+  referencias: MarquillaReferencia[];
   userName: string;
 }
 
@@ -22,7 +24,7 @@ function todayStr() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-export default function RequisicionesTab({ requisiciones, userName }: Props) {
+export default function RequisicionesTab({ requisiciones, referencias, userName }: Props) {
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -301,11 +303,31 @@ export default function RequisicionesTab({ requisiciones, userName }: Props) {
               <label>Marquilla / Referencia *</label>
               <input
                 type="text"
+                list="catalogo-referencias-req"
                 value={marquilla}
-                onChange={(e) => setMarquilla(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setMarquilla(val);
+                  const found = referencias.find(
+                    (r) =>
+                      `${r.referencia}${r.medida ? ` (${r.medida})` : ''}` === val ||
+                      r.referencia.toUpperCase() === val.trim().toUpperCase()
+                  );
+                  if (found) {
+                    setMarquilla(found.referencia);
+                    if (found.medida) setMedida(found.medida);
+                    if (found.presentacion) setPresentacion(found.presentacion);
+                    setArea(found.area);
+                  }
+                }}
                 placeholder="Ej: TELARY CON INSTRUCCIONES, BRH30-28..."
                 required
               />
+              <datalist id="catalogo-referencias-req">
+                {referencias.map((r) => (
+                  <option key={r.id} value={`${r.referencia}${r.medida ? ` (${r.medida})` : ''}`} />
+                ))}
+              </datalist>
             </div>
             <div className="mq-field">
               <label>Medida</label>

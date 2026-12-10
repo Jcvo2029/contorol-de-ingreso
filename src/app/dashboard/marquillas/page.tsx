@@ -19,11 +19,13 @@ import {
   SEED_REQUISICIONES_DIC_2026,
   SEED_SOLICITUDES_SIESA_2026,
 } from '@/lib/marquillasSeedData';
+import { SEED_REFERENCIAS_MARQUILLAS } from '@/lib/marquillasReferenciasSeed';
 import {
   MarquillaAprobacion,
   MarquillaInsumo,
   MarquillaInsumoMovimiento,
   MarquillaProduccion,
+  MarquillaReferencia,
   MarquillaRequisicion,
   MarquillaSolicitudSiesa,
 } from './types';
@@ -32,9 +34,10 @@ import ProduccionTab from './ProduccionTab';
 import InsumosTab from './InsumosTab';
 import SolicitudesSiesaTab from './SolicitudesSiesaTab';
 import AprobacionTab from './AprobacionTab';
+import ReferenciasTab from './ReferenciasTab';
 import './marquillas.css';
 
-type ActiveTab = 'requisiciones' | 'produccion' | 'insumos' | 'siesa' | 'aprobacion';
+type ActiveTab = 'requisiciones' | 'produccion' | 'referencias' | 'insumos' | 'siesa' | 'aprobacion';
 
 export default function MarquillasPage() {
   const [authorized, setAuthorized] = useState<boolean | null>(null);
@@ -48,11 +51,13 @@ export default function MarquillasPage() {
   const [movimientos, setMovimientos] = useState<MarquillaInsumoMovimiento[]>([]);
   const [solicitudesSiesa, setSolicitudesSiesa] = useState<MarquillaSolicitudSiesa[]>([]);
   const [aprobaciones, setAprobaciones] = useState<MarquillaAprobacion[]>([]);
+  const [referencias, setReferencias] = useState<MarquillaReferencia[]>([]);
 
   // Initial seed status
   const [seeding, setSeeding] = useState(false);
   const [seedMessage, setSeedMessage] = useState('');
   const seedAttemptedRef = useRef(false);
+  const refsSeedAttemptedRef = useRef(false);
 
   // Access check: ONLY Admin and Marquillas
   useEffect(() => {
@@ -193,6 +198,57 @@ export default function MarquillasPage() {
     runAutoSeedIfNeeded();
   }, [authorized]);
 
+  // Separate idempotent one-time seed for the 435 consolidated Marquillas references catalog
+  useEffect(() => {
+    if (!authorized || refsSeedAttemptedRef.current) return;
+    refsSeedAttemptedRef.current = true;
+
+    const runRefsSeedIfNeeded = async () => {
+      try {
+        const flagRef = doc(db, 'configuracion', 'marquillas_refs_seed_v1');
+        const flagSnap = await getDoc(flagRef);
+        if (flagSnap.exists() && flagSnap.data()?.completed) return;
+
+        const existingRefs = await getDocs(collection(db, 'marquillas_referencias'));
+        if (!existingRefs.empty) {
+          await setDoc(flagRef, { completed: true, updatedAt: serverTimestamp() }, { merge: true }).catch(() => {});
+          return;
+        }
+
+        setSeeding(true);
+        // Chunk commits at 400 docs each to stay safely under Firestore's 500-op batch limit
+        const chunkSize = 400;
+        for (let start = 0; start < SEED_REFERENCIAS_MARQUILLAS.length; start += chunkSize) {
+          const chunk = SEED_REFERENCIAS_MARQUILLAS.slice(start, start + chunkSize);
+          const batch = writeBatch(db);
+          chunk.forEach((item, offset) => {
+            const idx = start + offset + 1;
+            const refDoc = doc(db, 'marquillas_referencias', `seed_ref_${String(idx).padStart(4, '0')}`);
+            batch.set(refDoc, {
+              ...item,
+              observacion: '',
+              creadoPor: 'Catálogo Excel 2026',
+              createdAt: serverTimestamp(),
+            });
+          });
+          await batch.commit();
+        }
+
+        await setDoc(flagRef, {
+          completed: true,
+          count: SEED_REFERENCIAS_MARQUILLAS.length,
+          importedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.error('Error precargando catálogo de referencias:', err);
+      } finally {
+        setSeeding(false);
+      }
+    };
+
+    runRefsSeedIfNeeded();
+  }, [authorized]);
+
   // Real-time Firestore listeners
   useEffect(() => {
     if (!authorized) return;
@@ -249,6 +305,18 @@ export default function MarquillasPage() {
       }
     );
 
+    const unsubRefs = onSnapshot(collection(db, 'marquillas_referencias'), (snap) => {
+      const list: MarquillaReferencia[] = [];
+      snap.forEach((d) => list.push({ id: d.id, ...d.data() } as MarquillaReferencia));
+      list.sort(
+        (a, b) =>
+          (a.area || '').localeCompare(b.area || '') ||
+          (a.referencia || '').localeCompare(b.referencia || '') ||
+          (a.medida || '').localeCompare(b.medida || '')
+      );
+      setReferencias(list);
+    });
+
     return () => {
       unsubReq();
       unsubProd();
@@ -256,6 +324,7 @@ export default function MarquillasPage() {
       unsubMov();
       unsubSiesa();
       unsubAprob();
+      unsubRefs();
     };
   }, [authorized]);
 
@@ -413,6 +482,16 @@ export default function MarquillasPage() {
 
         <button
           type="button"
+          className={`mq-tab-btn ${activeTab === 'referencias' ? 'active' : ''}`}
+          onClick={() => setActiveTab('referencias')}
+        >
+          <i className="fa-solid fa-book"></i>
+          Referencias
+          <span className="mq-tab-badge-neutral">{referencias.length}</span>
+        </button>
+
+        <button
+          type="button"
           className={`mq-tab-btn ${activeTab === 'insumos' ? 'active' : ''}`}
           onClick={() => setActiveTab('insumos')}
         >
@@ -444,10 +523,13 @@ export default function MarquillasPage() {
 
       {/* Active Tab Content */}
       {activeTab === 'requisiciones' && (
-        <RequisicionesTab requisiciones={requisiciones} userName={userName} />
+        <RequisicionesTab requisiciones={requisiciones} referencias={referencias} userName={userName} />
       )}
       {activeTab === 'produccion' && (
-        <ProduccionTab produccion={produccion} userName={userName} />
+        <ProduccionTab produccion={produccion} referencias={referencias} userName={userName} />
+      )}
+      {activeTab === 'referencias' && (
+        <ReferenciasTab referencias={referencias} userName={userName} />
       )}
       {activeTab === 'insumos' && (
         <InsumosTab insumos={insumos} movimientos={movimientos} userName={userName} />
