@@ -4,15 +4,12 @@ import { addDoc, collection, deleteDoc, doc, serverTimestamp, setDoc, updateDoc 
 import { db } from '@/lib/firebase';
 import PaginationBar from './PaginationBar';
 import { MarquillaInsumo, MarquillaInsumoMovimiento } from './types';
+import { cleanNoteText, formatDateCO, getLocalTodayStr } from './utils';
 
 interface Props {
   insumos: MarquillaInsumo[];
   movimientos: MarquillaInsumoMovimiento[];
   userName: string;
-}
-
-function todayStr() {
-  return new Date().toISOString().slice(0, 10);
 }
 
 export default function InsumosTab({ insumos, movimientos, userName }: Props) {
@@ -23,7 +20,7 @@ export default function InsumosTab({ insumos, movimientos, userName }: Props) {
   // Movement form state
   const [selectedInsumoId, setSelectedInsumoId] = useState('');
   const [tipo, setTipo] = useState<'Consumo' | 'Ingreso'>('Consumo');
-  const [fecha, setFecha] = useState(todayStr());
+  const [fecha, setFecha] = useState(getLocalTodayStr());
   const [cantidad, setCantidad] = useState('');
   const [destino, setDestino] = useState<'Producción Interna' | 'Maquila' | 'Ingreso Almacén'>('Producción Interna');
   const [observacion, setObservacion] = useState('');
@@ -81,7 +78,7 @@ export default function InsumosTab({ insumos, movimientos, userName }: Props) {
     try {
       await updateDoc(doc(db, 'marquillas_insumos', ins.id), {
         saldoActual: saldoFinal,
-        ultimaFecha: fecha || todayStr(),
+        ultimaFecha: fecha || getLocalTodayStr(),
         updatedAt: serverTimestamp(),
       });
 
@@ -89,13 +86,13 @@ export default function InsumosTab({ insumos, movimientos, userName }: Props) {
         insumoId: ins.id,
         insumoNombre: ins.nombre,
         insumoMedida: ins.medida,
-        fecha: fecha || todayStr(),
+        fecha: fecha || getLocalTodayStr(),
         tipo,
         cantidad: qty,
         saldoAnterior,
         saldoFinal,
         destino: tipo === 'Ingreso' ? 'Ingreso Almacén' : destino,
-        observacion: observacion.trim(),
+        observacion: cleanNoteText(observacion),
         registradoPor: userName,
         createdAt: serverTimestamp(),
       });
@@ -131,7 +128,7 @@ export default function InsumosTab({ insumos, movimientos, userName }: Props) {
         unidad: newUnidad.trim() || 'Rollo',
         saldoActual: Number(newSaldo) || 0,
         stockMinimo: Number(newMin) || 0,
-        ultimaFecha: todayStr(),
+        ultimaFecha: getLocalTodayStr(),
         observacion: 'Insumo creado manualmente',
         updatedAt: serverTimestamp(),
       });
@@ -176,7 +173,7 @@ export default function InsumosTab({ insumos, movimientos, userName }: Props) {
     try {
       await updateDoc(doc(db, 'marquillas_insumos', ins.id), {
         saldoActual: n,
-        ultimaFecha: todayStr(),
+        ultimaFecha: getLocalTodayStr(),
         updatedAt: serverTimestamp(),
       });
     } catch (err: any) {
@@ -207,7 +204,7 @@ export default function InsumosTab({ insumos, movimientos, userName }: Props) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `kardex_insumos_marquillas_${todayStr()}.csv`;
+    a.download = `kardex_insumos_marquillas_${getLocalTodayStr()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -226,7 +223,7 @@ export default function InsumosTab({ insumos, movimientos, userName }: Props) {
               type="button"
               className="mq-btn"
               onClick={() => {
-                setShowNewInsumoForm((v) => !v);
+                setShowNewInsumoForm(true);
                 setShowMoveForm(false);
               }}
             >
@@ -237,12 +234,12 @@ export default function InsumosTab({ insumos, movimientos, userName }: Props) {
               className="mq-btn mq-btn-primary"
               onClick={() => {
                 if (!selectedInsumoId && insumos[0]) setSelectedInsumoId(insumos[0].id);
-                setShowMoveForm((v) => !v);
+                setShowMoveForm(true);
                 setShowNewInsumoForm(false);
               }}
             >
-              <i className={`fa-solid ${showMoveForm ? 'fa-xmark' : 'fa-right-left'}`}></i>
-              {showMoveForm ? 'Cancelar' : 'Registrar Ingreso / Consumo'}
+              <i className="fa-solid fa-right-left"></i>
+              Registrar Ingreso / Consumo
             </button>
           </div>
         </div>
@@ -290,8 +287,8 @@ export default function InsumosTab({ insumos, movimientos, userName }: Props) {
                   </div>
                 </div>
 
-                <div style={{ fontSize: '0.75rem', color: '#64748b' }}>
-                  Último movimiento: {ins.ultimaFecha || '---'}
+                <div style={{ fontSize: '0.75rem', color: '#475569' }}>
+                  Último movimiento: {ins.ultimaFecha ? formatDateCO(ins.ultimaFecha) : '---'}
                 </div>
 
                 <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', paddingTop: '6px', borderTop: '1px solid #e2e8f0' }}>
@@ -333,105 +330,137 @@ export default function InsumosTab({ insumos, movimientos, userName }: Props) {
           })}
         </div>
 
-        {/* New Insumo Form */}
+        {/* New Insumo Modal */}
         {showNewInsumoForm && (
-          <form onSubmit={handleCreateInsumo} className="mq-form-box">
-            <h4 style={{ margin: '0 0 12px 0', color: '#0f172a' }}>Agregar Nuevo Insumo de Marquillas</h4>
-            <div className="mq-form-grid">
-              <div className="mq-field">
-                <label>Nombre del Insumo *</label>
-                <input type="text" value={newNombre} onChange={(e) => setNewNombre(e.target.value)} placeholder="Ej: Satin Negro" required />
+          <div className="mq-modal-overlay" onClick={() => !saving && setShowNewInsumoForm(false)}>
+            <div className="mq-modal-content" style={{ maxWidth: '540px' }} onClick={(e) => e.stopPropagation()}>
+              <div className="mq-modal-header">
+                <h3>
+                  <i className="fa-solid fa-box-open" style={{ color: '#0f766e', marginRight: '8px' }}></i>
+                  Agregar Nuevo Insumo de Marquillas
+                </h3>
+                <button
+                  type="button"
+                  className="mq-btn mq-btn-sm"
+                  onClick={() => setShowNewInsumoForm(false)}
+                  disabled={saving}
+                >
+                  <i className="fa-solid fa-xmark"></i>
+                </button>
               </div>
-              <div className="mq-field">
-                <label>Medida</label>
-                <input type="text" value={newMedida} onChange={(e) => setNewMedida(e.target.value)} placeholder="Ej: 30MM*200M" />
-              </div>
-              <div className="mq-field">
-                <label>Unidad</label>
-                <input type="text" value={newUnidad} onChange={(e) => setNewUnidad(e.target.value)} placeholder="Rollo" />
-              </div>
-              <div className="mq-field">
-                <label>Saldo Inicial</label>
-                <input type="number" min="0" value={newSaldo} onChange={(e) => setNewSaldo(e.target.value)} />
-              </div>
-              <div className="mq-field">
-                <label>Stock Mínimo</label>
-                <input type="number" min="0" value={newMin} onChange={(e) => setNewMin(e.target.value)} />
-              </div>
+              <form onSubmit={handleCreateInsumo}>
+                <div className="mq-form-grid">
+                  <div className="mq-field">
+                    <label>Nombre del Insumo *</label>
+                    <input type="text" value={newNombre} onChange={(e) => setNewNombre(e.target.value)} placeholder="Ej: Satin Negro" required />
+                  </div>
+                  <div className="mq-field">
+                    <label>Medida</label>
+                    <input type="text" value={newMedida} onChange={(e) => setNewMedida(e.target.value)} placeholder="Ej: 30MMx200M" />
+                  </div>
+                  <div className="mq-field">
+                    <label>Unidad</label>
+                    <input type="text" value={newUnidad} onChange={(e) => setNewUnidad(e.target.value)} placeholder="Rollo" />
+                  </div>
+                  <div className="mq-field">
+                    <label>Saldo Inicial</label>
+                    <input type="number" min="0" value={newSaldo} onChange={(e) => setNewSaldo(e.target.value)} />
+                  </div>
+                  <div className="mq-field">
+                    <label>Stock Mínimo</label>
+                    <input type="number" min="0" value={newMin} onChange={(e) => setNewMin(e.target.value)} />
+                  </div>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', paddingTop: '12px', borderTop: '1px solid #e2e8f0' }}>
+                  <button type="button" className="mq-btn" onClick={() => setShowNewInsumoForm(false)} disabled={saving}>Cancelar</button>
+                  <button type="submit" className="mq-btn mq-btn-success" disabled={saving}>
+                    <i className="fa-solid fa-check"></i> {saving ? 'Guardando...' : 'Crear Insumo'}
+                  </button>
+                </div>
+              </form>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-              <button type="button" className="mq-btn" onClick={() => setShowNewInsumoForm(false)}>Cancelar</button>
-              <button type="submit" className="mq-btn mq-btn-success" disabled={saving}>
-                {saving ? 'Guardando...' : 'Crear Insumo'}
-              </button>
-            </div>
-          </form>
+          </div>
         )}
 
-        {/* Register Movement Form */}
+        {/* Register Movement Modal */}
         {showMoveForm && (
-          <form onSubmit={handleSaveMovimiento} className="mq-form-box">
-            <h4 style={{ margin: '0 0 12px 0', color: '#0f172a' }}>
-              {tipo === 'Ingreso' ? 'Registrar Ingreso de Insumo' : 'Registrar Consumo Diario'}
-            </h4>
-            <div className="mq-form-grid">
-              <div className="mq-field">
-                <label>Insumo *</label>
-                <select
-                  value={selectedInsumoId || insumos[0]?.id || ''}
-                  onChange={(e) => setSelectedInsumoId(e.target.value)}
+          <div className="mq-modal-overlay" onClick={() => !saving && setShowMoveForm(false)}>
+            <div className="mq-modal-content" style={{ maxWidth: '560px' }} onClick={(e) => e.stopPropagation()}>
+              <div className="mq-modal-header">
+                <h3>
+                  <i className="fa-solid fa-right-left" style={{ color: '#0f766e', marginRight: '8px' }}></i>
+                  {tipo === 'Ingreso' ? 'Registrar Ingreso de Insumo' : 'Registrar Consumo Diario'}
+                </h3>
+                <button
+                  type="button"
+                  className="mq-btn mq-btn-sm"
+                  onClick={() => setShowMoveForm(false)}
+                  disabled={saving}
                 >
-                  {insumos.map((i) => (
-                    <option key={i.id} value={i.id}>
-                      {i.nombre} ({i.medida}) — Saldo: {i.saldoActual}
-                    </option>
-                  ))}
-                </select>
+                  <i className="fa-solid fa-xmark"></i>
+                </button>
               </div>
-              <div className="mq-field">
-                <label>Tipo de Movimiento *</label>
-                <select
-                  value={tipo}
-                  onChange={(e) => {
-                    const next = e.target.value as 'Ingreso' | 'Consumo';
-                    setTipo(next);
-                    setDestino(next === 'Ingreso' ? 'Ingreso Almacén' : 'Producción Interna');
-                  }}
-                >
-                  <option value="Consumo">Consumo Diario (-)</option>
-                  <option value="Ingreso">Ingreso de Insumo (+)</option>
-                </select>
-              </div>
-              <div className="mq-field">
-                <label>Fecha *</label>
-                <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} required />
-              </div>
-              <div className="mq-field">
-                <label>Cantidad *</label>
-                <input type="number" min="1" value={cantidad} onChange={(e) => setCantidad(e.target.value)} placeholder="Ej: 8" required />
-              </div>
-              {tipo === 'Consumo' && (
-                <div className="mq-field">
-                  <label>Destino</label>
-                  <select value={destino} onChange={(e) => setDestino(e.target.value as any)}>
-                    <option value="Producción Interna">Producción Interna</option>
-                    <option value="Maquila">Maquila</option>
-                  </select>
+              <form onSubmit={handleSaveMovimiento}>
+                <div className="mq-form-grid">
+                  <div className="mq-field">
+                    <label>Insumo *</label>
+                    <select
+                      value={selectedInsumoId || insumos[0]?.id || ''}
+                      onChange={(e) => setSelectedInsumoId(e.target.value)}
+                    >
+                      {insumos.map((i) => (
+                        <option key={i.id} value={i.id}>
+                          {i.nombre} ({i.medida}) — Saldo: {i.saldoActual}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="mq-field">
+                    <label>Tipo de Movimiento *</label>
+                    <select
+                      value={tipo}
+                      onChange={(e) => {
+                        const next = e.target.value as 'Ingreso' | 'Consumo';
+                        setTipo(next);
+                        setDestino(next === 'Ingreso' ? 'Ingreso Almacén' : 'Producción Interna');
+                      }}
+                    >
+                      <option value="Consumo">Consumo Diario (-)</option>
+                      <option value="Ingreso">Ingreso de Insumo (+)</option>
+                    </select>
+                  </div>
+                  <div className="mq-field">
+                    <label>Fecha *</label>
+                    <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} required />
+                  </div>
+                  <div className="mq-field">
+                    <label>Cantidad *</label>
+                    <input type="number" min="1" value={cantidad} onChange={(e) => setCantidad(e.target.value)} placeholder="Ej: 8" required />
+                  </div>
+                  {tipo === 'Consumo' && (
+                    <div className="mq-field">
+                      <label>Destino</label>
+                      <select value={destino} onChange={(e) => setDestino(e.target.value as any)}>
+                        <option value="Producción Interna">Producción Interna</option>
+                        <option value="Maquila">Maquila</option>
+                      </select>
+                    </div>
+                  )}
+                  <div className="mq-field">
+                    <label>Observación (Opcional)</label>
+                    <input type="text" value={observacion} onChange={(e) => setObservacion(e.target.value)} placeholder="Ej: 6 para maquila..." />
+                  </div>
                 </div>
-              )}
-              <div className="mq-field">
-                <label>Observación (Opcional)</label>
-                <input type="text" value={observacion} onChange={(e) => setObservacion(e.target.value)} placeholder="Ej: 6 para maquila..." />
-              </div>
-            </div>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-              <button type="button" className="mq-btn" onClick={() => setShowMoveForm(false)}>Cancelar</button>
-              <button type="submit" className="mq-btn mq-btn-success" disabled={saving}>
-                <i className="fa-solid fa-check"></i> {saving ? 'Guardando...' : 'Guardar Movimiento'}
-              </button>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', paddingTop: '12px', borderTop: '1px solid #e2e8f0' }}>
+                  <button type="button" className="mq-btn" onClick={() => setShowMoveForm(false)} disabled={saving}>Cancelar</button>
+                  <button type="submit" className="mq-btn mq-btn-success" disabled={saving}>
+                    <i className="fa-solid fa-check"></i> {saving ? 'Guardando...' : 'Guardar Movimiento'}
+                  </button>
+                </div>
+              </form>
             </div>
-          </form>
+          </div>
         )}
       </div>
 
@@ -500,10 +529,10 @@ export default function InsumosTab({ insumos, movimientos, userName }: Props) {
               {paginatedMovs.length > 0 ? (
                 paginatedMovs.map((m) => (
                   <tr key={m.id}>
-                    <td style={{ fontWeight: 600 }}>{m.fecha}</td>
+                    <td style={{ fontWeight: 600 }}>{formatDateCO(m.fecha)}</td>
                     <td>
                       <strong>{m.insumoNombre}</strong>
-                      <div style={{ fontSize: '0.75rem', color: '#64748b' }}>{m.insumoMedida}</div>
+                      <div style={{ fontSize: '0.75rem', color: '#475569' }}>{m.insumoMedida}</div>
                     </td>
                     <td>
                       <span className={`mq-badge ${m.tipo === 'Ingreso' ? 'badge-cumplido' : 'badge-pendiente'}`}>

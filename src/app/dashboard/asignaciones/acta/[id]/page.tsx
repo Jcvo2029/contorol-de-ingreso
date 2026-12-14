@@ -1125,8 +1125,8 @@ export default function ActaPage({ params }: { params: Promise<{ id: string }> }
           <div className="acta-header">
             <div className="acta-logo" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                <img 
-                src="/img/logo-contexsas.png?v=2" 
-                alt="Logo Empresa"
+                src="/img/logo-contexsas.png?v=3" 
+                alt="Compañía Nacional de Textiles S.A.S."
                 style={{ width: '150px', height: 'auto', objectFit: 'contain' }}
                 onError={(e) => { e.currentTarget.style.display = 'none'; }}
               />

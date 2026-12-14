@@ -21,6 +21,8 @@ import {
 } from '@/lib/marquillasSeedData';
 import { SEED_REFERENCIAS_MARQUILLAS } from '@/lib/marquillasReferenciasSeed';
 import {
+  DraftAprobacion,
+  DraftSiesa,
   MarquillaAprobacion,
   MarquillaInsumo,
   MarquillaInsumoMovimiento,
@@ -35,9 +37,11 @@ import InsumosTab from './InsumosTab';
 import SolicitudesSiesaTab from './SolicitudesSiesaTab';
 import AprobacionTab from './AprobacionTab';
 import ReferenciasTab from './ReferenciasTab';
+import CalendarioTab from './CalendarioTab';
+import { getLocalTodayStr } from './utils';
 import './marquillas.css';
 
-type ActiveTab = 'requisiciones' | 'produccion' | 'referencias' | 'insumos' | 'siesa' | 'aprobacion';
+type ActiveTab = 'requisiciones' | 'calendario' | 'produccion' | 'referencias' | 'insumos' | 'siesa' | 'aprobacion';
 
 export default function MarquillasPage() {
   const [authorized, setAuthorized] = useState<boolean | null>(null);
@@ -52,6 +56,12 @@ export default function MarquillasPage() {
   const [solicitudesSiesa, setSolicitudesSiesa] = useState<MarquillaSolicitudSiesa[]>([]);
   const [aprobaciones, setAprobaciones] = useState<MarquillaAprobacion[]>([]);
   const [referencias, setReferencias] = useState<MarquillaReferencia[]>([]);
+
+  // Cross-tab workflow drafts (Requisición -> Aprobación, Producción -> SIESA, Calendario -> Requisición)
+  const [draftAprobacion, setDraftAprobacion] = useState<DraftAprobacion | null>(null);
+  const [draftSiesa, setDraftSiesa] = useState<DraftSiesa | null>(null);
+  const [draftReqSearch, setDraftReqSearch] = useState<string | null>(null);
+  const [draftReqFechaProgramada, setDraftReqFechaProgramada] = useState<string | null>(null);
 
   // Initial seed status
   const [seeding, setSeeding] = useState(false);
@@ -151,9 +161,13 @@ export default function MarquillasPage() {
               marquilla: req.marquilla,
               medida: req.medida,
               lote: req.lote,
+              cantidadSolicitada: req.cantidadSolicitada,
               cantidad: req.cantidadRealizada,
               presentacion: req.presentacion,
+              prioridad: req.prioridad,
               requisicionId: ref.id,
+              destinoEntrega: 'Almacén',
+              fechaEntrega: req.fechaSolicitud,
               entregadoAlmacen: true,
               fechaEntregaAlmacen: req.fechaSolicitud,
               observacion: req.observacion,
@@ -330,7 +344,7 @@ export default function MarquillasPage() {
 
   // Global KPIs
   const kpis = useMemo(() => {
-    const currentMonth = new Date().toISOString().slice(0, 7);
+    const currentMonth = getLocalTodayStr().slice(0, 7);
     const reqPendientes = requisiciones.filter((r) => r.estado === 'Pendiente' || r.estado === 'Parcial').length;
     const prodMes = produccion
       .filter((p) => (p.fecha || '').startsWith(currentMonth))
@@ -377,7 +391,7 @@ export default function MarquillasPage() {
             Gestión Integral de Marquillas
           </h2>
           <p>
-            Requisiciones por área, relación diaria de producción, control de resinas/nailon, solicitudes SIESA y aprobaciones digitales.
+            Requisiciones por área, relación diaria de producción, control de resinas y nylon, solicitudes SIESA y aprobaciones digitales.
           </p>
         </div>
         {seeding && (
@@ -472,6 +486,15 @@ export default function MarquillasPage() {
 
         <button
           type="button"
+          className={`mq-tab-btn ${activeTab === 'calendario' ? 'active' : ''}`}
+          onClick={() => setActiveTab('calendario')}
+        >
+          <i className="fa-regular fa-calendar-days"></i>
+          Calendario
+        </button>
+
+        <button
+          type="button"
           className={`mq-tab-btn ${activeTab === 'produccion' ? 'active' : ''}`}
           onClick={() => setActiveTab('produccion')}
         >
@@ -523,10 +546,52 @@ export default function MarquillasPage() {
 
       {/* Active Tab Content */}
       {activeTab === 'requisiciones' && (
-        <RequisicionesTab requisiciones={requisiciones} referencias={referencias} userName={userName} />
+        <RequisicionesTab
+          requisiciones={requisiciones}
+          produccion={produccion}
+          referencias={referencias}
+          aprobaciones={aprobaciones}
+          userName={userName}
+          draftSearch={draftReqSearch}
+          draftFechaProgramada={draftReqFechaProgramada}
+          onClearCalendarDraft={() => {
+            setDraftReqSearch(null);
+            setDraftReqFechaProgramada(null);
+          }}
+          onRequestAprobacion={(draft) => {
+            setDraftAprobacion(draft);
+            setActiveTab('aprobacion');
+          }}
+        />
+      )}
+      {activeTab === 'calendario' && (
+        <CalendarioTab
+          requisiciones={requisiciones}
+          produccion={produccion}
+          onOpenRequisicion={(searchText) => {
+            setDraftReqSearch(searchText);
+            setDraftReqFechaProgramada(null);
+            setActiveTab('requisiciones');
+          }}
+          onScheduleNewForDate={(fechaProg) => {
+            setDraftReqFechaProgramada(fechaProg);
+            setDraftReqSearch(null);
+            setActiveTab('requisiciones');
+          }}
+        />
       )}
       {activeTab === 'produccion' && (
-        <ProduccionTab produccion={produccion} referencias={referencias} userName={userName} />
+        <ProduccionTab
+          produccion={produccion}
+          referencias={referencias}
+          requisiciones={requisiciones}
+          solicitudesSiesa={solicitudesSiesa}
+          userName={userName}
+          onRequestSiesa={(draft) => {
+            setDraftSiesa(draft);
+            setActiveTab('siesa');
+          }}
+        />
       )}
       {activeTab === 'referencias' && (
         <ReferenciasTab referencias={referencias} userName={userName} />
@@ -535,10 +600,22 @@ export default function MarquillasPage() {
         <InsumosTab insumos={insumos} movimientos={movimientos} userName={userName} />
       )}
       {activeTab === 'siesa' && (
-        <SolicitudesSiesaTab solicitudes={solicitudesSiesa} userName={userName} />
+        <SolicitudesSiesaTab
+          solicitudes={solicitudesSiesa}
+          referencias={referencias}
+          userName={userName}
+          draftSiesa={draftSiesa}
+          onClearDraft={() => setDraftSiesa(null)}
+        />
       )}
       {activeTab === 'aprobacion' && (
-        <AprobacionTab aprobaciones={aprobaciones} userName={userName} />
+        <AprobacionTab
+          aprobaciones={aprobaciones}
+          referencias={referencias}
+          userName={userName}
+          draftAprobacion={draftAprobacion}
+          onClearDraft={() => setDraftAprobacion(null)}
+        />
       )}
     </div>
   );

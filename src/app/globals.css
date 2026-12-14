@@ -488,7 +488,7 @@ body {
 
 .nav-links {
     display: flex;
-    gap: 24px;
+    gap: 12px;
     align-items: center;
 }
 
@@ -591,28 +591,31 @@ body {
     margin: 0 auto;
 }
 
-/* Responsive Desktop vs Mobile layout */
-@media (min-width: 769px) {
+/* Responsive Desktop vs Mobile/Tablet layout (< 1024px uses hamburger menu to prevent nav overflow) */
+@media (min-width: 1025px) {
     .navbar {
         display: flex;
         justify-content: space-between;
         align-items: center;
+        gap: 32px;
         padding: 0 32px;
     }
     .navbar-header {
-        padding: 0;
+        padding: 0 24px 0 0;
         height: 80px;
+        flex-shrink: 0;
+        border-right: 1px solid rgba(255, 255, 255, 0.12);
     }
     .mobile-header-right {
         display: none;
     }
     .nav-menu-content {
         display: flex !important;
-        gap: 32px;
+        gap: 24px;
     }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 1024px) {
     .navbar {
         padding: 0;
     }

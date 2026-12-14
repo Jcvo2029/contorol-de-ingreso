@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { collection, addDoc, query, orderBy, onSnapshot, serverTimestamp, deleteDoc, doc, updateDoc, getDocs, where } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { findSiesaRecord, isValidCredential } from '@/lib/siesaCatalog';
+import { findEmailPasswordForPersona } from '@/lib/emailPasswordsCatalog';
 import Link from 'next/link';
 import './personas.css';
 
@@ -15,6 +16,7 @@ interface Persona {
   company?: string;
   phone?: string;
   email?: string;
+  emailPassword?: string;
   office365Email?: string;
   office365License?: string;
   office365Key?: string;
@@ -54,12 +56,17 @@ export default function PersonasPage() {
   const [company, setCompany] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
+  const [emailPassword, setEmailPassword] = useState('');
+  const [showFormEmailPass, setShowFormEmailPass] = useState(false);
   const [office365Email, setOffice365Email] = useState('');
   const [office365License, setOffice365License] = useState('');
   const [office365Key, setOffice365Key] = useState('');
   const [domainUser, setDomainUser] = useState('');
   const [siesaUser, setSiesaUser] = useState('');
   const [syncingSiesa, setSyncingSiesa] = useState(false);
+  const [syncingEmailPasswords, setSyncingEmailPasswords] = useState(false);
+  const [revealedPasswords, setRevealedPasswords] = useState<Record<string, boolean>>({});
+  const [copiedPassId, setCopiedPassId] = useState<string | null>(null);
 
   useEffect(() => {
     const storedUser = localStorage.getItem('user');
@@ -118,6 +125,7 @@ export default function PersonasPage() {
           company: company.trim(),
           phone: phone.trim(),
           email: email.trim(),
+          emailPassword: emailPassword.trim(),
           office365Email: office365Email.trim(),
           office365License: office365License.trim(),
           office365Key: office365Key.trim(),
@@ -142,6 +150,7 @@ export default function PersonasPage() {
           company: company.trim(),
           phone: phone.trim(),
           email: email.trim(),
+          emailPassword: emailPassword.trim(),
           office365Email: office365Email.trim(),
           office365License: office365License.trim(),
           office365Key: office365Key.trim(),
@@ -221,6 +230,8 @@ export default function PersonasPage() {
     setCompany(persona.company || '');
     setPhone(persona.phone || '');
     setEmail(persona.email || '');
+    setEmailPassword(persona.emailPassword || findEmailPasswordForPersona(persona.name, persona.email)?.password || '');
+    setShowFormEmailPass(false);
     setOffice365Email(persona.office365Email || '');
     setOffice365License(persona.office365License || '');
     setOffice365Key(persona.office365Key || '');
@@ -267,10 +278,53 @@ export default function PersonasPage() {
     }
   };
 
+  const handleSyncEmailPasswords = async () => {
+    if (!window.confirm("¿Deseas guardar en Firestore las contraseñas de los correos corporativos (Formato 02-048) para todos los colaboradores coincidentes?")) {
+      return;
+    }
+    setSyncingEmailPasswords(true);
+    let updatedCount = 0;
+    try {
+      for (const p of personas) {
+        const match = findEmailPasswordForPersona(p.name, p.email);
+        if (match && match.password) {
+          const updates: Record<string, any> = {};
+          if (p.emailPassword !== match.password) {
+            updates.emailPassword = match.password;
+          }
+          if ((!p.email || !p.email.trim()) && match.matchedEmail) {
+            updates.email = match.matchedEmail;
+          }
+          if (Object.keys(updates).length > 0) {
+            await updateDoc(doc(db, 'personas', p.id), updates);
+            updatedCount++;
+          }
+        }
+      }
+      alert(`Sincronización completada: se actualizaron ${updatedCount} colaboradores con la contraseña de su correo corporativo.`);
+    } catch (err: any) {
+      console.error("Error sincronizando contraseñas de correo:", err);
+      alert("Error al sincronizar contraseñas: " + (err.message || err));
+    } finally {
+      setSyncingEmailPasswords(false);
+    }
+  };
+
+  const toggleRevealPass = (id: string) => {
+    setRevealedPasswords((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const copyEmailPass = (id: string, pwd: string) => {
+    navigator.clipboard.writeText(pwd);
+    setCopiedPassId(id);
+    setTimeout(() => setCopiedPassId((cur) => (cur === id ? null : cur)), 1500);
+  };
+
   const resetForm = () => {
     setIdNumber(''); setName(''); setArea('');
     setVisitorType('Empleado'); setCompany('');
-    setPhone(''); setEmail(''); setOffice365Email(''); setOffice365License(''); setOffice365Key('');
+    setPhone(''); setEmail(''); setEmailPassword(''); setShowFormEmailPass(false);
+    setOffice365Email(''); setOffice365License(''); setOffice365Key('');
     setDomainUser(''); setSiesaUser('');
     setEditingPersona(null);
   };
@@ -371,7 +425,32 @@ export default function PersonasPage() {
     <div className="personas-container">
       <div className="personas-header-card">
         <h2><i className="fa-solid fa-address-book"></i> Directorio de Personas</h2>
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+          {userRole === 'Admin' && (
+            <button
+              type="button"
+              onClick={handleSyncEmailPasswords}
+              disabled={syncingEmailPasswords}
+              style={{
+                padding: '10px 16px',
+                borderRadius: '8px',
+                background: '#0f766e',
+                color: 'white',
+                border: 'none',
+                fontWeight: 600,
+                cursor: syncingEmailPasswords ? 'not-allowed' : 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                fontSize: '14px',
+                boxShadow: '0 1px 2px 0 rgba(0, 0, 0, 0.05)'
+              }}
+              title="Guardar en base de datos las contraseñas de correo del formato 02-048"
+            >
+              <i className={`fa-solid ${syncingEmailPasswords ? 'fa-spinner fa-spin' : 'fa-key'}`}></i>
+              {syncingEmailPasswords ? 'Sincronizando...' : 'Sincronizar Claves Correo'}
+            </button>
+          )}
           <button
             type="button"
             className="btn-sync-siesa"
@@ -458,9 +537,37 @@ export default function PersonasPage() {
                 <label>Teléfono</label>
                 <input type="text" placeholder="Ej: +57 300 1234567" value={phone} onChange={(e) => setPhone(e.target.value)} />
               </div>
-                  <div className="form-group" style={{ gridColumn: '1 / -1' }}>
+                  <div className="form-group">
                     <label>Correo Corporativo (Principal)</label>
                     <input type="email" placeholder="ejemplo@contexsas.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+                  </div>
+                  <div className="form-group">
+                    <label>Contraseña del Correo</label>
+                    <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                      <input
+                        type={showFormEmailPass ? 'text' : 'password'}
+                        placeholder="Contraseña de la cuenta de correo"
+                        value={emailPassword}
+                        onChange={(e) => setEmailPassword(e.target.value)}
+                        style={{ width: '100%', paddingRight: '40px' }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowFormEmailPass((v) => !v)}
+                        title={showFormEmailPass ? 'Ocultar contraseña' : 'Ver contraseña'}
+                        style={{
+                          position: 'absolute',
+                          right: '10px',
+                          background: 'none',
+                          border: 'none',
+                          cursor: 'pointer',
+                          color: '#6b7280',
+                          fontSize: '14px',
+                        }}
+                      >
+                        <i className={`fa-solid ${showFormEmailPass ? 'fa-eye-slash' : 'fa-eye'}`}></i>
+                      </button>
+                    </div>
                   </div>
                   <div className="form-group" style={{ gridColumn: '1 / -1' }}>
                     <label>Correo Office 365 (onmicrosoft)</label>
@@ -579,6 +686,45 @@ export default function PersonasPage() {
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                         {persona.phone && <div style={{ fontSize: '13px', color: '#4b5563' }}><i className="fa-solid fa-phone" style={{ width: '16px' }}></i> {persona.phone}</div>}
                         {persona.email && <div style={{ fontSize: '13px', color: '#4b5563' }}><i className="fa-solid fa-envelope" style={{ width: '16px' }}></i> {persona.email}</div>}
+                        {userRole === 'Admin' && (() => {
+                          const pwd = persona.emailPassword || findEmailPasswordForPersona(persona.name, persona.email)?.password || '';
+                          if (!pwd) return null;
+                          const isShown = Boolean(revealedPasswords[persona.id]);
+                          return (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px', flexWrap: 'wrap' }}>
+                              <span
+                                style={{
+                                  fontSize: '12px',
+                                  fontFamily: 'monospace',
+                                  background: '#f1f5f9',
+                                  color: '#0f172a',
+                                  padding: '2px 7px',
+                                  borderRadius: '5px',
+                                  border: '1px solid #e2e8f0',
+                                }}
+                              >
+                                <i className="fa-solid fa-lock" style={{ marginRight: '5px', color: '#0f766e', fontSize: '10px' }}></i>
+                                {isShown ? pwd : '••••••••'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => toggleRevealPass(persona.id)}
+                                title={isShown ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#475569', padding: '2px 4px', fontSize: '12px' }}
+                              >
+                                <i className={`fa-solid ${isShown ? 'fa-eye-slash' : 'fa-eye'}`}></i>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => copyEmailPass(persona.id, pwd)}
+                                title="Copiar contraseña de correo"
+                                style={{ background: 'none', border: 'none', cursor: 'pointer', color: copiedPassId === persona.id ? '#059669' : '#475569', padding: '2px 4px', fontSize: '12px' }}
+                              >
+                                <i className={`fa-solid ${copiedPassId === persona.id ? 'fa-check' : 'fa-copy'}`}></i>
+                              </button>
+                            </div>
+                          );
+                        })()}
 
                         {!persona.phone && !persona.email && (
                           <span style={{ color: '#9ca3af', fontSize: '13px', fontStyle: 'italic' }}>Sin contacto</span>
@@ -799,8 +945,40 @@ export default function PersonasPage() {
             </h4>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px', marginBottom: '20px' }}>
               <div>
-                <p style={{ margin: '0 0 5px 0', color: '#6b7280', fontSize: '12px', textTransform: 'uppercase' }}>Correo Personal</p>
+                <p style={{ margin: '0 0 5px 0', color: '#6b7280', fontSize: '12px', textTransform: 'uppercase' }}>Correo Corporativo</p>
                 <p style={{ margin: 0, fontWeight: '500', color: '#111827', wordBreak: 'break-all' }}>{viewProfilePersona.email || 'N/A'}</p>
+                {userRole === 'Admin' && (() => {
+                  const pwd = viewProfilePersona.emailPassword || findEmailPasswordForPersona(viewProfilePersona.name, viewProfilePersona.email)?.password || '';
+                  if (!pwd) return null;
+                  const key = `modal-${viewProfilePersona.id}`;
+                  const isShown = Boolean(revealedPasswords[key]);
+                  return (
+                    <div style={{ marginTop: '8px' }}>
+                      <p style={{ margin: '0 0 4px 0', color: '#6b7280', fontSize: '11px', textTransform: 'uppercase' }}>Contraseña de Correo</p>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#f1f5f9', padding: '4px 9px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
+                        <code style={{ fontSize: '13px', color: '#0f172a', fontWeight: 600 }}>
+                          {isShown ? pwd : '••••••••••'}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => toggleRevealPass(key)}
+                          title={isShown ? 'Ocultar' : 'Mostrar'}
+                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#475569', padding: '2px' }}
+                        >
+                          <i className={`fa-solid ${isShown ? 'fa-eye-slash' : 'fa-eye'}`}></i>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => copyEmailPass(key, pwd)}
+                          title="Copiar contraseña"
+                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: copiedPassId === key ? '#059669' : '#475569', padding: '2px' }}
+                        >
+                          <i className={`fa-solid ${copiedPassId === key ? 'fa-check' : 'fa-copy'}`}></i>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
               <div>
                 <p style={{ margin: '0 0 5px 0', color: '#6b7280', fontSize: '12px', textTransform: 'uppercase' }}>Teléfono</p>

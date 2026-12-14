@@ -174,12 +174,12 @@ export default function LoginPage() {
         <div className="glass-panel">
           <div className="login-header">
             <Image 
-              src="/img/logo-contexsas.png" 
-              alt="Contexsas Logo" 
-              width={200} 
-              height={60} 
+              src="/img/logo-contexsas-white.png" 
+              alt="Compañía Nacional de Textiles S.A.S." 
+              width={210} 
+              height={110} 
               className="logo-img" 
-              style={{ objectFit: 'contain' }}
+              style={{ objectFit: 'contain', width: '190px', height: 'auto' }}
             />
             <h2>{isSignUp ? 'Crear Cuenta' : 'Bienvenido'}</h2>
             <p>{isSignUp ? 'Registra un usuario administrador' : 'Ingresa a tu cuenta para continuar'}</p>

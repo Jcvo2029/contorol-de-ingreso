@@ -13,6 +13,7 @@
     "firebase": "^12.17.0",
     "html5-qrcode": "^2.3.8",
     "next": "16.2.12",
+    "nodemailer": "^10.6.6",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "qrcode.react": "^4.2.0",
@@ -24,6 +25,7 @@
   },
   "devDependencies": {
     "@types/node": "^20",
+    "@types/nodemailer": "^8.0.2",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",

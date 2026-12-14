@@ -1,31 +1,63 @@
 "use client";
 import React, { useState, useMemo, useEffect } from 'react';
-import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import PaginationBar from './PaginationBar';
+import SearchableReferenciaSelect from './SearchableReferenciaSelect';
 import {
   DestinoEntrega,
+  DraftAprobacion,
+  MarquillaAprobacion,
   MarquillaArea,
   MarquillaPresentacion,
   MarquillaPrioridad,
+  MarquillaProduccion,
   MarquillaReferencia,
   MarquillaRequisicion,
   RequisicionEstado,
 } from './types';
+import {
+  cleanNoteText,
+  findMatchingAprobacion,
+  findMatchingReferencia,
+  formatDateCO,
+  getLocalTodayStr,
+  isAprobacionAprobada,
+  normalizeForSearch,
+  normalizeMedida,
+} from './utils';
+import {
+  computeCascadeAfterNewRequisition,
+  computePushDayPendingForward,
+  getEffectiveReqDate,
+  loadScheduleConfig,
+} from './smartSchedule';
 
 interface Props {
   requisiciones: MarquillaRequisicion[];
+  produccion: MarquillaProduccion[];
   referencias: MarquillaReferencia[];
+  aprobaciones: MarquillaAprobacion[];
   userName: string;
+  draftSearch?: string | null;
+  draftFechaProgramada?: string | null;
+  onClearCalendarDraft?: () => void;
+  onRequestAprobacion: (draft: DraftAprobacion) => void;
 }
 
-function todayStr() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-export default function RequisicionesTab({ requisiciones, referencias, userName }: Props) {
+export default function RequisicionesTab({
+  requisiciones,
+  produccion,
+  referencias,
+  aprobaciones,
+  userName,
+  draftSearch,
+  draftFechaProgramada,
+  onClearCalendarDraft,
+  onRequestAprobacion,
+}: Props) {
   const [showForm, setShowForm] = useState(false);
+  const [showMoreFields, setShowMoreFields] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Filters & pagination
@@ -42,41 +74,95 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
 
   // New requisition form state
   const [area, setArea] = useState<MarquillaArea>('Toalla');
-  const [fechaSolicitud, setFechaSolicitud] = useState(todayStr());
+  const [fechaSolicitud, setFechaSolicitud] = useState(getLocalTodayStr());
   const [pedido, setPedido] = useState('LINEA');
   const [marquilla, setMarquilla] = useState('');
   const [medida, setMedida] = useState('');
   const [lote, setLote] = useState('');
-  const [fechaProgramada, setFechaProgramada] = useState(todayStr());
+  const [fechaProgramada, setFechaProgramada] = useState(getLocalTodayStr());
   const [presentacion, setPresentacion] = useState<MarquillaPresentacion>('Cortadas');
   const [prioridad, setPrioridad] = useState<MarquillaPrioridad>('Normal');
   const [cantidadSolicitada, setCantidadSolicitada] = useState('');
   const [observacion, setObservacion] = useState('');
+  const [autoRescheduleSameDay, setAutoRescheduleSameDay] = useState(true);
+  const [forceBumpNormalToday, setForceBumpNormalToday] = useState(false);
+  const [rescheduleToast, setRescheduleToast] = useState<string[] | null>(null);
 
-  // Produce modal
+  // Handle cross-tab navigation from Calendario
+  useEffect(() => {
+    if (draftSearch) {
+      setSearch(draftSearch);
+      setAreaFilter('Todas');
+      setEstadoFilter('Todos');
+      setOnlyPriority(false);
+      onClearCalendarDraft?.();
+    } else if (draftFechaProgramada) {
+      setFechaProgramada(draftFechaProgramada);
+      setShowForm(true);
+      onClearCalendarDraft?.();
+    }
+  }, [draftSearch, draftFechaProgramada, onClearCalendarDraft]);
+
+  // Produce / Abonar modal
   const [producingItem, setProducingItem] = useState<MarquillaRequisicion | null>(null);
+  const [prodMode, setProdMode] = useState<'abonar' | 'completar'>('completar');
   const [prodCantidad, setProdCantidad] = useState('');
-  const [prodFecha, setProdFecha] = useState(todayStr());
+  const [prodFecha, setProdFecha] = useState(getLocalTodayStr());
   const [prodDestinoEntrega, setProdDestinoEntrega] = useState<DestinoEntrega>('Pendiente');
   const [prodObs, setProdObs] = useState('');
   const [savingProd, setSavingProd] = useState(false);
 
+  // Abono history modal
+  const [historyItem, setHistoryItem] = useState<MarquillaRequisicion | null>(null);
+
+  const abonosByReqId = useMemo(() => {
+    const map = new Map<string, MarquillaProduccion[]>();
+    produccion.forEach((p) => {
+      if (!p.requisicionId) return;
+      if (!map.has(p.requisicionId)) map.set(p.requisicionId, []);
+      map.get(p.requisicionId)!.push(p);
+    });
+    map.forEach((list) => {
+      list.sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
+    });
+    return map;
+  }, [produccion]);
+
   const filtered = useMemo(() => {
-    const q = search.toLowerCase().trim();
-    return requisiciones.filter((r) => {
+    const q = normalizeForSearch(search);
+    const matches = requisiciones.filter((r) => {
       if (areaFilter !== 'Todas' && r.area !== areaFilter) return false;
       if (estadoFilter !== 'Todos' && r.estado !== estadoFilter) return false;
       if (onlyPriority && r.prioridad !== 'Prioridad') return false;
       if (!q) return true;
       return (
-        (r.marquilla || '').toLowerCase().includes(q) ||
-        (r.pedido || '').toLowerCase().includes(q) ||
-        (r.medida || '').toLowerCase().includes(q) ||
-        (r.lote || '').toLowerCase().includes(q) ||
-        (r.observacion || '').toLowerCase().includes(q)
+        normalizeForSearch(r.marquilla).includes(q) ||
+        normalizeForSearch(r.pedido).includes(q) ||
+        normalizeForSearch(r.medida).includes(q) ||
+        normalizeForSearch(r.lote).includes(q) ||
+        normalizeForSearch(r.observacion).includes(q)
       );
     });
+
+    const isOpenPriority = (r: MarquillaRequisicion) =>
+      r.prioridad === 'Prioridad' && r.estado !== 'Cumplido' && r.estado !== 'Cancelado';
+
+    return [...matches].sort((a, b) => {
+      const aPrio = isOpenPriority(a) ? 0 : 1;
+      const bPrio = isOpenPriority(b) ? 0 : 1;
+      return aPrio - bPrio;
+    });
   }, [requisiciones, search, areaFilter, estadoFilter, onlyPriority]);
+
+  const hasActiveFilters =
+    search.trim() !== '' || areaFilter !== 'Todas' || estadoFilter !== 'Todos' || onlyPriority;
+
+  const handleClearFilters = () => {
+    setSearch('');
+    setAreaFilter('Todas');
+    setEstadoFilter('Todos');
+    setOnlyPriority(false);
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -88,23 +174,84 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
 
     setSaving(true);
     try {
+      const targetFechaProg = fechaProgramada || fechaSolicitud || getLocalTodayStr();
+      const cleanMarquilla = marquilla.trim().toUpperCase();
+
+      // Calcular reprogramación inteligente de pendientes existentes si este pedido se agenda con conflicto
+      const cfg = loadScheduleConfig();
+      const existingOpenForCalendar = requisiciones.filter(
+        (r) => r.enCalendario && r.estado !== 'Cumplido' && r.estado !== 'Cancelado'
+      );
+
+      let cascadeMoves = autoRescheduleSameDay
+        ? computeCascadeAfterNewRequisition(
+            existingOpenForCalendar,
+            {
+              fechaProgramada: targetFechaProg,
+              cantidadSolicitada: cant,
+              prioridad,
+              marquilla: cleanMarquilla,
+            },
+            cfg
+          )
+        : [];
+
+      // Si el usuario marcó explícitamente que este pedido del mismo día le ocupa el turno, mover los pendientes normales de ese día
+      if (forceBumpNormalToday && cascadeMoves.length === 0) {
+        const normalSameDay = existingOpenForCalendar.filter(
+          (r) => getEffectiveReqDate(r) === targetFechaProg && r.prioridad === 'Normal'
+        );
+        if (normalSameDay.length > 0) {
+          const allOtherNormalAndFuture = existingOpenForCalendar.filter(
+            (r) => getEffectiveReqDate(r) > targetFechaProg || (getEffectiveReqDate(r) === targetFechaProg && r.prioridad === 'Normal')
+          );
+          cascadeMoves = computePushDayPendingForward(
+            allOtherNormalAndFuture,
+            targetFechaProg,
+            cfg,
+            `Desplazada automáticamente por pedido urgente del mismo día (${cleanMarquilla})`
+          );
+        }
+      }
+
       await addDoc(collection(db, 'marquillas_requisiciones'), {
         area,
-        fechaSolicitud: fechaSolicitud || todayStr(),
+        fechaSolicitud: fechaSolicitud || getLocalTodayStr(),
         pedido: pedido.trim() || 'LINEA',
-        marquilla: marquilla.trim().toUpperCase(),
-        medida: medida.trim(),
+        marquilla: cleanMarquilla,
+        medida: normalizeMedida(medida),
         lote: lote.trim(),
-        fechaProgramada: fechaProgramada || fechaSolicitud || todayStr(),
+        fechaProgramada: targetFechaProg,
         presentacion,
         prioridad,
         cantidadSolicitada: cant,
         cantidadRealizada: 0,
-        observacion: observacion.trim(),
+        observacion: cleanNoteText(observacion),
         estado: 'Pendiente',
+        enCalendario: true,
         creadoPor: userName,
         createdAt: serverTimestamp(),
       });
+
+      if (cascadeMoves.length > 0) {
+        const batch = writeBatch(db);
+        for (const m of cascadeMoves) {
+          batch.update(doc(db, 'marquillas_requisiciones', m.req.id), {
+            fechaProgramada: m.toDate,
+            fechaProgramadaOriginal: m.req.fechaProgramadaOriginal || m.fromDate,
+            reprogramadoMotivo: m.reason,
+          });
+        }
+        await batch.commit();
+        const summaryLines = cascadeMoves
+          .slice(0, 5)
+          .map((m) => `${m.req.marquilla}: ${formatDateCO(m.fromDate)} → ${formatDateCO(m.toDate)}`);
+        if (cascadeMoves.length > 5) {
+          summaryLines.push(`...y ${cascadeMoves.length - 5} más.`);
+        }
+        setRescheduleToast(summaryLines);
+        setTimeout(() => setRescheduleToast(null), 6500);
+      }
 
       setMarquilla('');
       setMedida('');
@@ -112,6 +259,7 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
       setCantidadSolicitada('');
       setObservacion('');
       setPrioridad('Normal');
+      setForceBumpNormalToday(false);
       setShowForm(false);
     } catch (err: any) {
       alert('Error creando requisición: ' + (err.message || 'Error'));
@@ -120,11 +268,12 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
     }
   };
 
-  const openProduceModal = (item: MarquillaRequisicion) => {
+  const openProduceModal = (item: MarquillaRequisicion, mode: 'abonar' | 'completar' = 'completar') => {
     const faltante = Math.max(0, (item.cantidadSolicitada || 0) - (item.cantidadRealizada || 0));
     setProducingItem(item);
-    setProdCantidad(String(faltante > 0 ? faltante : item.cantidadSolicitada || ''));
-    setProdFecha(todayStr());
+    setProdMode(mode);
+    setProdCantidad(mode === 'abonar' ? '' : String(faltante > 0 ? faltante : item.cantidadSolicitada || ''));
+    setProdFecha(getLocalTodayStr());
     setProdDestinoEntrega('Pendiente');
     setProdObs('');
   };
@@ -133,7 +282,7 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
     if (!producingItem) return;
     const qty = Number(prodCantidad);
     if (!qty || qty <= 0) {
-      alert('Ingresa una cantidad producida mayor a 0.');
+      alert('Ingresa una cantidad producida real mayor a 0.');
       return;
     }
 
@@ -150,7 +299,7 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
       });
 
       // 2. Automatically log into Producción Diaria (no double entry!)
-      const clickDay = todayStr();
+      const clickDay = getLocalTodayStr();
       const isAlmacen = prodDestinoEntrega === 'Almacén';
       const isDeliveredNow = prodDestinoEntrega !== 'Pendiente';
       await addDoc(collection(db, 'marquillas_produccion'), {
@@ -158,16 +307,19 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
         area: producingItem.area,
         pedido: producingItem.pedido || 'LINEA',
         marquilla: producingItem.marquilla,
-        medida: producingItem.medida || '',
+        medida: normalizeMedida(producingItem.medida),
         lote: producingItem.lote || '',
+        cantidadSolicitada: producingItem.cantidadSolicitada || 0,
         cantidad: qty,
         presentacion: producingItem.presentacion || 'Cortadas',
+        prioridad: producingItem.prioridad || 'Normal',
         requisicionId: producingItem.id,
         destinoEntrega: prodDestinoEntrega,
         fechaEntrega: isDeliveredNow ? clickDay : '',
         entregadoAlmacen: isAlmacen,
         fechaEntregaAlmacen: isAlmacen ? clickDay : '',
-        observacion: prodObs.trim() || producingItem.observacion || '',
+        observacion: cleanNoteText(prodObs || producingItem.observacion),
+        enCalendario: true,
         registradoPor: userName,
         createdAt: serverTimestamp(),
       });
@@ -211,10 +363,10 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
     const rows = filtered.map((r) => {
       const falt = Math.max(0, (r.cantidadSolicitada || 0) - (r.cantidadRealizada || 0));
       return [
-        r.fechaSolicitud, r.area, r.pedido, r.marquilla, r.medida, r.lote,
-        r.fechaProgramada, r.presentacion, r.prioridad, r.cantidadSolicitada,
+        formatDateCO(r.fechaSolicitud), r.area, r.pedido, r.marquilla, normalizeMedida(r.medida), r.lote,
+        formatDateCO(r.fechaProgramada), r.presentacion, r.prioridad, r.cantidadSolicitada,
         r.cantidadRealizada, r.estado === 'Cancelado' ? 0 : falt, r.estado,
-        r.motivoCancelacion ? `${r.observacion} [Cancelado: ${r.motivoCancelacion}]` : r.observacion,
+        r.motivoCancelacion ? `${cleanNoteText(r.observacion)} [Cancelado: ${r.motivoCancelacion}]` : cleanNoteText(r.observacion),
       ]
         .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
         .join(',');
@@ -224,7 +376,7 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `requisiciones_marquillas_${todayStr()}.csv`;
+    a.download = `requisiciones_marquillas_${getLocalTodayStr()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -255,6 +407,44 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
 
   return (
     <div className="mq-card">
+      {rescheduleToast && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: '24px',
+            right: '24px',
+            zIndex: 3500,
+            maxWidth: '420px',
+            background: '#eef2ff',
+            border: '1px solid #a5b4fc',
+            color: '#1e1b4b',
+            borderRadius: '12px',
+            padding: '13px 16px',
+            boxShadow: '0 14px 32px rgba(15, 23, 42, 0.18)',
+            fontSize: '0.84rem',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', marginBottom: '6px' }}>
+            <strong style={{ color: '#312e81' }}>
+              <i className="fa-solid fa-wand-magic-sparkles" style={{ marginRight: '6px', color: '#4f46e5' }}></i>
+              Calendario reprogramado automáticamente
+            </strong>
+            <button
+              type="button"
+              onClick={() => setRescheduleToast(null)}
+              style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#4338ca' }}
+            >
+              <i className="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+          <ul style={{ margin: 0, paddingLeft: '18px', lineHeight: 1.45 }}>
+            {rescheduleToast.map((line, i) => (
+              <li key={i}>{line}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="mq-card-header">
         <h3>
           <i className="fa-solid fa-clipboard-list" style={{ color: '#209D88' }}></i>
@@ -267,140 +457,349 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
           <button
             type="button"
             className="mq-btn mq-btn-primary"
-            onClick={() => setShowForm((v) => !v)}
+            onClick={() => {
+              setFechaProgramada(getLocalTodayStr());
+              setShowMoreFields(false);
+              setShowForm(true);
+            }}
           >
-            <i className={`fa-solid ${showForm ? 'fa-xmark' : 'fa-plus'}`}></i>
-            {showForm ? 'Cancelar' : 'Nueva Requisición'}
+            <i className="fa-solid fa-plus"></i>
+            Nueva Requisición
           </button>
         </div>
       </div>
 
       {showForm && (
-        <form onSubmit={handleCreate} className="mq-form-box">
-          <div className="mq-form-grid">
-            <div className="mq-field">
-              <label>Área / Línea *</label>
-              <select value={area} onChange={(e) => setArea(e.target.value as MarquillaArea)}>
-                <option value="Toalla">Toalla</option>
-                <option value="Hamaca">Hamaca</option>
-                <option value="Maquila / Otras">Maquila / Otras Áreas</option>
-              </select>
+        <div className="mq-modal-overlay" onClick={() => !saving && setShowForm(false)}>
+          <div className="mq-modal-content" style={{ maxWidth: '580px' }} onClick={(e) => e.stopPropagation()}>
+            <div className="mq-modal-header">
+              <h3>
+                <i className="fa-solid fa-clipboard-list" style={{ color: '#0f766e', marginRight: '8px' }}></i>
+                Nueva Requisición de Marquilla
+              </h3>
+              <button
+                type="button"
+                className="mq-btn mq-btn-sm"
+                onClick={() => setShowForm(false)}
+                disabled={saving}
+              >
+                <i className="fa-solid fa-xmark"></i>
+              </button>
             </div>
-            <div className="mq-field">
-              <label>Fecha Solicitud *</label>
-              <input type="date" value={fechaSolicitud} onChange={(e) => setFechaSolicitud(e.target.value)} required />
-            </div>
-            <div className="mq-field">
-              <label>Pedido / Cliente</label>
-              <input
-                type="text"
-                value={pedido}
-                onChange={(e) => setPedido(e.target.value)}
-                placeholder="Ej: LINEA, 3493, NOVAVENTA, MAQUILA"
-              />
-            </div>
-            <div className="mq-field">
-              <label>Marquilla / Referencia *</label>
-              <input
-                type="text"
-                list="catalogo-referencias-req"
-                value={marquilla}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setMarquilla(val);
-                  const found = referencias.find(
-                    (r) =>
-                      `${r.referencia}${r.medida ? ` (${r.medida})` : ''}` === val ||
-                      r.referencia.toUpperCase() === val.trim().toUpperCase()
-                  );
-                  if (found) {
+            <form onSubmit={handleCreate}>
+              {/* Campos esenciales (solo lo indispensable para registrar rápido) */}
+              <div className="mq-field" style={{ marginBottom: '12px' }}>
+                <label>Marquilla / Referencia *</label>
+                <SearchableReferenciaSelect
+                  value={marquilla}
+                  referencias={referencias}
+                  onChangeText={setMarquilla}
+                  onSelectReferencia={(found) => {
                     setMarquilla(found.referencia);
-                    if (found.medida) setMedida(found.medida);
+                    if (found.medida) setMedida(normalizeMedida(found.medida));
                     if (found.presentacion) setPresentacion(found.presentacion);
                     setArea(found.area);
-                  }
+                  }}
+                  placeholder="Buscar referencia (Ej: TELARY, BRH30-28...)"
+                />
+              </div>
+
+              <div className="mq-form-grid" style={{ gridTemplateColumns: '1fr 1fr', marginBottom: '12px' }}>
+                <div className="mq-field">
+                  <label>Cantidad Solicitada *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={cantidadSolicitada}
+                    onChange={(e) => setCantidadSolicitada(e.target.value)}
+                    placeholder="Ej: 3000"
+                    required
+                  />
+                </div>
+                <div className="mq-field">
+                  <label>Prioridad</label>
+                  <select value={prioridad} onChange={(e) => setPrioridad(e.target.value as MarquillaPrioridad)}>
+                    <option value="Normal">Normal</option>
+                    <option value="Prioridad">Prioridad (Urgente)</option>
+                  </select>
+                </div>
+                <div className="mq-field" style={{ gridColumn: '1 / -1' }}>
+                  <label>Área / Línea *</label>
+                  <select value={area} onChange={(e) => setArea(e.target.value as MarquillaArea)}>
+                    <option value="Toalla">Toalla</option>
+                    <option value="Hamaca">Hamaca</option>
+                    <option value="Maquila / Otras">Maquila / Otras Áreas</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Botón desplegable para campos opcionales */}
+              <div style={{ marginBottom: '12px' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowMoreFields((v) => !v)}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '8px',
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    border: '1px dashed #cbd5e1',
+                    background: '#f8fafc',
+                    color: '#334155',
+                    fontSize: '0.8rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span>
+                    <i className={`fa-solid ${showMoreFields ? 'fa-chevron-up' : 'fa-sliders'}`} style={{ marginRight: '7px', color: '#0f766e' }}></i>
+                    {showMoreFields ? 'Ocultar detalles opcionales' : 'Más detalles (Medida, Lote, Pedido, Presentación, Notas)'}
+                  </span>
+                  <span style={{ fontSize: '0.74rem', color: '#64748b' }}>
+                    {[medida && normalizeMedida(medida), presentacion, pedido && pedido !== 'LINEA' ? `Ped: ${pedido}` : 'LINEA', lote && `Lote ${lote}`]
+                      .filter(Boolean)
+                      .join(' • ')}
+                  </span>
+                </button>
+
+                {showMoreFields && (
+                  <div
+                    style={{
+                      marginTop: '10px',
+                      padding: '12px',
+                      background: '#f8fafc',
+                      border: '1px solid #e2e8f0',
+                      borderRadius: '10px',
+                    }}
+                  >
+                    <div className="mq-form-grid" style={{ gridTemplateColumns: '1fr 1fr', marginBottom: '10px' }}>
+                      <div className="mq-field">
+                        <label>Medida</label>
+                        <input
+                          type="text"
+                          value={medida}
+                          onChange={(e) => setMedida(e.target.value)}
+                          onBlur={() => setMedida((v) => normalizeMedida(v))}
+                          placeholder="Ej: 70x140, UNICA"
+                        />
+                      </div>
+                      <div className="mq-field">
+                        <label>Presentación</label>
+                        <select
+                          value={presentacion}
+                          onChange={(e) => setPresentacion(e.target.value as MarquillaPresentacion)}
+                        >
+                          <option value="Cortadas">Cortadas</option>
+                          <option value="Rollo">Rollo</option>
+                          <option value="Mixto">Mixto (Rollo y Cortadas)</option>
+                        </select>
+                      </div>
+                      <div className="mq-field">
+                        <label>Pedido / Cliente</label>
+                        <input
+                          type="text"
+                          value={pedido}
+                          onChange={(e) => setPedido(e.target.value)}
+                          placeholder="LINEA, 3493..."
+                        />
+                      </div>
+                      <div className="mq-field">
+                        <label>Lote (Opcional)</label>
+                        <input
+                          type="text"
+                          value={lote}
+                          onChange={(e) => setLote(e.target.value)}
+                          placeholder="Ej: 046233826"
+                        />
+                      </div>
+                      <div className="mq-field" style={{ gridColumn: '1 / -1' }}>
+                        <label>Fecha de Solicitud</label>
+                        <input type="date" value={fechaSolicitud} onChange={(e) => setFechaSolicitud(e.target.value)} />
+                      </div>
+                    </div>
+                    <div className="mq-field">
+                      <label>Observaciones</label>
+                      <input
+                        type="text"
+                        value={observacion}
+                        onChange={(e) => setObservacion(e.target.value)}
+                        placeholder="Ej: SIN CÓDIGO DE BARRAS, NUEVA..."
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+          {/* Paso 2 del flujo: ¿Marquilla existe? */}
+          {marquilla.trim().length >= 2 && (() => {
+            const refExists = findMatchingReferencia(referencias, marquilla, medida);
+            const aprobMatch = findMatchingAprobacion(aprobaciones, marquilla, medida);
+            if (refExists) {
+              return (
+                <div
+                  style={{
+                    background: '#ecfdf5',
+                    border: '1px solid #a7f3d0',
+                    color: '#065f46',
+                    borderRadius: '8px',
+                    padding: '8px 12px',
+                    marginBottom: '12px',
+                    fontSize: '0.82rem',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <i className="fa-solid fa-circle-check"></i>
+                  <span>
+                    Marquilla existente en catálogo ({refExists.referencia}
+                    {refExists.medida ? ` ${normalizeMedida(refExists.medida)}` : ''})
+                    {refExists.codigoSiesa ? ` • Código SIESA: ${refExists.codigoSiesa}` : ' • Sin código SIESA aún'}
+                  </span>
+                </div>
+              );
+            }
+            return (
+              <div
+                style={{
+                  background: aprobMatch?.firma ? '#ecfdf5' : '#fffbeb',
+                  border: `1px solid ${aprobMatch?.firma ? '#a7f3d0' : '#fcd34d'}`,
+                  color: aprobMatch?.firma ? '#065f46' : '#92400e',
+                  borderRadius: '8px',
+                  padding: '9px 12px',
+                  marginBottom: '12px',
+                  fontSize: '0.82rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px',
+                  flexWrap: 'wrap',
                 }}
-                placeholder="Ej: TELARY CON INSTRUCCIONES, BRH30-28..."
-                required
-              />
-              <datalist id="catalogo-referencias-req">
-                {referencias.map((r) => (
-                  <option key={r.id} value={`${r.referencia}${r.medida ? ` (${r.medida})` : ''}`} />
-                ))}
-              </datalist>
-            </div>
-            <div className="mq-field">
-              <label>Medida</label>
-              <input
-                type="text"
-                value={medida}
-                onChange={(e) => setMedida(e.target.value)}
-                placeholder="Ej: 70X140, 160x260, UNICA"
-              />
-            </div>
-            <div className="mq-field">
-              <label>Lote (Opcional / Hamaca)</label>
-              <input
-                type="text"
-                value={lote}
-                onChange={(e) => setLote(e.target.value)}
-                placeholder="Ej: 046233826"
-              />
-            </div>
-            <div className="mq-field">
-              <label>Fecha Programada</label>
-              <input type="date" value={fechaProgramada} onChange={(e) => setFechaProgramada(e.target.value)} />
-            </div>
-            <div className="mq-field">
-              <label>Presentación</label>
-              <select
-                value={presentacion}
-                onChange={(e) => setPresentacion(e.target.value as MarquillaPresentacion)}
               >
-                <option value="Cortadas">Cortadas</option>
-                <option value="Rollo">Rollo</option>
-                <option value="Mixto">Mixto (Rollo y Cortadas)</option>
-              </select>
-            </div>
-            <div className="mq-field">
-              <label>Prioridad</label>
-              <select value={prioridad} onChange={(e) => setPrioridad(e.target.value as MarquillaPrioridad)}>
-                <option value="Normal">Normal</option>
-                <option value="Prioridad">Prioridad (Urgente)</option>
-              </select>
-            </div>
-            <div className="mq-field">
-              <label>Cantidad Solicitada *</label>
-              <input
-                type="number"
-                min="1"
-                value={cantidadSolicitada}
-                onChange={(e) => setCantidadSolicitada(e.target.value)}
-                placeholder="Ej: 3000"
-                required
-              />
-            </div>
-          </div>
+                <span>
+                  <i
+                    className={`fa-solid ${aprobMatch?.firma ? 'fa-stamp' : 'fa-triangle-exclamation'}`}
+                    style={{ marginRight: '7px' }}
+                  ></i>
+                  {aprobMatch?.firma
+                    ? `Marquilla nueva con Formato de Aprobación firmado (${aprobMatch.consecutivo}). Lista para imprimir.`
+                    : aprobMatch
+                      ? `Marquilla nueva con aprobación ${aprobMatch.consecutivo} pendiente de firma por Ventas.`
+                      : 'Marquilla nueva (no existe en el catálogo): requiere Diseño y Formato de Aprobación por Ventas antes de imprimir.'}
+                </span>
+                {!aprobMatch && (
+                  <button
+                    type="button"
+                    className="mq-btn mq-btn-sm mq-btn-teal"
+                    onClick={() =>
+                      onRequestAprobacion({
+                        marquillaReferencia: medida.trim()
+                          ? `${marquilla.trim().toUpperCase()} ${normalizeMedida(medida)}`
+                          : marquilla.trim().toUpperCase(),
+                        pedido: pedido.trim(),
+                        area,
+                        medida: normalizeMedida(medida),
+                        presentacion,
+                      })
+                    }
+                  >
+                    <i className="fa-solid fa-stamp"></i> Ir a Aprobación
+                  </button>
+                )}
+              </div>
+            );
+          })()}
 
-          <div className="mq-field" style={{ marginBottom: '14px' }}>
-            <label>Observaciones</label>
-            <input
-              type="text"
-              value={observacion}
-              onChange={(e) => setObservacion(e.target.value)}
-              placeholder="Ej: SIN CÓDIGO DE BARRAS, NUEVA, SET ALMA..."
-            />
-          </div>
+          {/* Aviso inteligente si ya hay programación pendiente en la fecha programada */}
+          {(() => {
+            const targetDate = fechaProgramada || fechaSolicitud || getLocalTodayStr();
+            const openCalReqs = requisiciones.filter(
+              (r) => r.enCalendario && r.estado !== 'Cumplido' && r.estado !== 'Cancelado'
+            );
+            const sameDayOpen = openCalReqs.filter((r) => getEffectiveReqDate(r) === targetDate);
+            if (sameDayOpen.length === 0) return null;
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-            <button type="button" className="mq-btn" onClick={() => setShowForm(false)}>
+            const cfg = loadScheduleConfig();
+            const qtyNum = Number(cantidadSolicitada) || 0;
+            const autoMoves = computeCascadeAfterNewRequisition(
+              openCalReqs,
+              {
+                fechaProgramada: targetDate,
+                cantidadSolicitada: qtyNum,
+                prioridad,
+                marquilla: marquilla.trim().toUpperCase() || 'NUEVO PEDIDO',
+              },
+              cfg
+            );
+            const normalSameDayCount = sameDayOpen.filter((r) => r.prioridad === 'Normal').length;
+
+            return (
+              <div
+                style={{
+                  background: '#eef2ff',
+                  border: '1px solid #c7d2fe',
+                  borderRadius: '10px',
+                  padding: '10px 14px',
+                  marginBottom: '12px',
+                  fontSize: '0.82rem',
+                  color: '#312e81',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px',
+                }}
+              >
+                <div style={{ fontWeight: 700 }}>
+                  <i className="fa-solid fa-wand-magic-sparkles" style={{ marginRight: '6px', color: '#4f46e5' }}></i>
+                  Programación del {formatDateCO(targetDate)}: ya hay {sameDayOpen.length}{' '}
+                  {sameDayOpen.length === 1 ? 'requisición pendiente' : 'requisiciones pendientes'} ese día.
+                </div>
+
+                {autoMoves.length > 0 ? (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={autoRescheduleSameDay}
+                      onChange={(e) => setAutoRescheduleSameDay(e.target.checked)}
+                    />
+                    <span>
+                      Reprogramar automáticamente <strong>{autoMoves.length}</strong>{' '}
+                      {autoMoves.length === 1 ? 'pendiente desplazada' : 'pendientes desplazadas'} al siguiente día hábil
+                      ({autoMoves.slice(0, 2).map((m) => `${m.req.marquilla} → ${formatDateCO(m.toDate)}`).join(', ')}
+                      {autoMoves.length > 2 ? ` +${autoMoves.length - 2}` : ''})
+                    </span>
+                  </label>
+                ) : normalSameDayCount > 0 ? (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={forceBumpNormalToday}
+                      onChange={(e) => setForceBumpNormalToday(e.target.checked)}
+                    />
+                    <span>
+                      Este pedido para el mismo día desordena mi turno: mover las{' '}
+                      <strong>{normalSameDayCount}</strong> pendientes normales del {formatDateCO(targetDate)} al siguiente día hábil
+                    </span>
+                  </label>
+                ) : null}
+              </div>
+            );
+          })()}
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', paddingTop: '12px', borderTop: '1px solid #e2e8f0' }}>
+            <button type="button" className="mq-btn" onClick={() => setShowForm(false)} disabled={saving}>
               Cancelar
             </button>
             <button type="submit" className="mq-btn mq-btn-success" disabled={saving}>
               <i className="fa-solid fa-floppy-disk"></i> {saving ? 'Guardando...' : 'Guardar Requisición'}
             </button>
           </div>
-        </form>
+            </form>
+          </div>
+        </div>
       )}
 
       {/* Filters Toolbar */}
@@ -499,10 +898,16 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
                   item.estado === 'Cancelado'
                     ? 0
                     : Math.max(0, (item.cantidadSolicitada || 0) - (item.cantidadRealizada || 0));
+                const isOpenReq = item.estado !== 'Cumplido' && item.estado !== 'Cancelado';
+                const refMatch = isOpenReq ? findMatchingReferencia(referencias, item.marquilla, item.medida) : null;
+                const aprobMatch =
+                  isOpenReq && !refMatch ? findMatchingAprobacion(aprobaciones, item.marquilla, item.medida) : null;
+                const isApproved = isAprobacionAprobada(aprobMatch);
+                const needsAprobacion = isOpenReq && !refMatch && !isApproved;
                 return (
                   <tr key={item.id}>
                     <td>
-                      <div style={{ fontWeight: 600 }}>{item.fechaSolicitud}</div>
+                      <div style={{ fontWeight: 600 }}>{formatDateCO(item.fechaSolicitud)}</div>
                       <span className={`mq-badge ${getAreaBadgeClass(item.area)}`} style={{ marginTop: '4px' }}>
                         {item.area}
                       </span>
@@ -510,27 +915,46 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
                     <td>
                       <strong>{item.pedido || 'LINEA'}</strong>
                       {item.lote && (
-                        <div style={{ fontSize: '0.76rem', color: '#64748b' }}>Lote: {item.lote}</div>
+                        <div style={{ fontSize: '0.76rem', color: '#475569' }}>Lote: {item.lote}</div>
                       )}
                     </td>
                     <td>
-                      <div style={{ fontWeight: 700, color: '#0f172a' }}>
-                        {item.marquilla}
+                      <div style={{ fontWeight: 700, color: '#0f172a', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '5px' }}>
+                        <span>{item.marquilla}</span>
                         {item.prioridad === 'Prioridad' && (
-                          <span className="mq-badge badge-prioridad" style={{ marginLeft: '6px' }}>
+                          <span className="mq-badge badge-prioridad">
                             <i className="fa-solid fa-bolt"></i> Prioridad
                           </span>
                         )}
+                        {isOpenReq && !refMatch && (
+                          isApproved && aprobMatch ? (
+                            <span className="mq-badge badge-cumplido" title={`Aprobada por ${aprobMatch.nombre}`}>
+                              <i className="fa-solid fa-stamp"></i> Aprobada ({aprobMatch.consecutivo})
+                            </span>
+                          ) : aprobMatch?.estadoAprobacion === 'Rechazada' ? (
+                            <span className="mq-badge badge-prioridad" title={aprobMatch.motivoRechazo || 'Corrección solicitada por Ventas'}>
+                              <i className="fa-solid fa-rotate-left"></i> Corrección ({aprobMatch.consecutivo})
+                            </span>
+                          ) : aprobMatch ? (
+                            <span className="mq-badge badge-parcial" title="Aprobación creada, pendiente de aprobación de Ventas">
+                              <i className="fa-solid fa-pen-nib"></i> Aprob. Pend. ({aprobMatch.consecutivo})
+                            </span>
+                          ) : (
+                            <span className="mq-badge badge-pendiente" title="No existe en el catálogo: requiere diseño y aprobación de Ventas">
+                              <i className="fa-solid fa-triangle-exclamation"></i> Requiere Aprobación
+                            </span>
+                          )
+                        )}
                       </div>
-                      <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px' }}>
-                        {item.medida ? `Medida: ${item.medida}` : ''}
+                      <div style={{ fontSize: '0.78rem', color: '#475569', marginTop: '2px' }}>
+                        {item.medida ? `Medida: ${normalizeMedida(item.medida)}` : ''}
                         {item.fechaProgramada && item.fechaProgramada !== item.fechaSolicitud
-                          ? `${item.medida ? ' • ' : ''}Prog: ${item.fechaProgramada}`
+                          ? `${item.medida ? ' • ' : ''}Prog: ${formatDateCO(item.fechaProgramada)}`
                           : ''}
                       </div>
                       {item.observacion && (
                         <div style={{ fontSize: '0.76rem', color: '#475569', marginTop: '2px', fontStyle: 'italic' }}>
-                          {item.observacion}
+                          {cleanNoteText(item.observacion)}
                         </div>
                       )}
                       {item.motivoCancelacion && (
@@ -544,13 +968,38 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
                       {(item.cantidadSolicitada || 0).toLocaleString('es-CO')}
                     </td>
                     <td style={{ textAlign: 'right', fontWeight: 700, color: '#059669' }}>
-                      {(item.cantidadRealizada || 0).toLocaleString('es-CO')}
+                      <div>{(item.cantidadRealizada || 0).toLocaleString('es-CO')}</div>
+                      {item.estado === 'Parcial' && item.cantidadSolicitada > 0 && (
+                        <div style={{ marginTop: '4px' }}>
+                          <div
+                            style={{
+                              width: '100%',
+                              minWidth: '58px',
+                              height: '5px',
+                              background: '#e2e8f0',
+                              borderRadius: '999px',
+                              overflow: 'hidden',
+                            }}
+                          >
+                            <div
+                              style={{
+                                width: `${Math.min(100, Math.round(((item.cantidadRealizada || 0) / item.cantidadSolicitada) * 100))}%`,
+                                height: '100%',
+                                background: '#0284c7',
+                              }}
+                            />
+                          </div>
+                          <div style={{ fontSize: '0.68rem', color: '#0369a1', fontWeight: 700, marginTop: '2px' }}>
+                            {Math.min(100, Math.round(((item.cantidadRealizada || 0) / item.cantidadSolicitada) * 100))}%
+                          </div>
+                        </div>
+                      )}
                     </td>
                     <td
                       style={{
                         textAlign: 'right',
                         fontWeight: 700,
-                        color: faltante > 0 ? '#d97706' : '#94a3b8',
+                        color: faltante > 0 ? '#d97706' : '#64748b',
                       }}
                     >
                       {faltante.toLocaleString('es-CO')}
@@ -561,14 +1010,45 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
                     <td>
                       <div style={{ display: 'flex', gap: '5px', justifyContent: 'center', flexWrap: 'wrap' }}>
                         {item.estado !== 'Cumplido' && item.estado !== 'Cancelado' && (
-                          <button
-                            type="button"
-                            className="mq-btn mq-btn-sm mq-btn-success"
-                            onClick={() => openProduceModal(item)}
-                            title="Registrar avance o cumplimiento (se suma automáticamente a Producción Diaria)"
-                          >
-                            <i className="fa-solid fa-check"></i> Producir
-                          </button>
+                          <>
+                            {needsAprobacion && !aprobMatch && (
+                              <button
+                                type="button"
+                                className="mq-btn mq-btn-sm"
+                                style={{ borderColor: '#f59e0b', color: '#b45309', background: '#fffbeb' }}
+                                onClick={() =>
+                                  onRequestAprobacion({
+                                    marquillaReferencia: item.medida
+                                      ? `${item.marquilla} ${normalizeMedida(item.medida)}`
+                                      : item.marquilla,
+                                    pedido: item.pedido,
+                                    area: item.area,
+                                    medida: normalizeMedida(item.medida),
+                                    presentacion: item.presentacion,
+                                  })
+                                }
+                                title="Marquilla nueva: crear Formato de Aprobación para Ventas"
+                              >
+                                <i className="fa-solid fa-stamp"></i> Aprobación
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="mq-btn mq-btn-sm mq-btn-teal"
+                              onClick={() => openProduceModal(item, 'abonar')}
+                              title="Registrar un abono parcial (ej: 2.000 hoy y el resto mañana)"
+                            >
+                              <i className="fa-solid fa-plus"></i> Abonar
+                            </button>
+                            <button
+                              type="button"
+                              className="mq-btn mq-btn-sm mq-btn-success"
+                              onClick={() => openProduceModal(item, 'completar')}
+                              title={`Completar el faltante total (${faltante.toLocaleString('es-CO')} uds)`}
+                            >
+                              <i className="fa-solid fa-check"></i> Completar
+                            </button>
+                          </>
                         )}
                         {item.estado !== 'Cancelado' && item.estado !== 'Cumplido' && (
                           <button
@@ -578,6 +1058,16 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
                             title="Cancelar pedido con motivo"
                           >
                             <i className="fa-solid fa-ban"></i>
+                          </button>
+                        )}
+                        {item.cantidadRealizada > 0 && (
+                          <button
+                            type="button"
+                            className="mq-btn mq-btn-sm"
+                            onClick={() => setHistoryItem(item)}
+                            title="Ver historial de abonos y entregas de esta requisición"
+                          >
+                            <i className="fa-solid fa-clock-rotate-left"></i>
                           </button>
                         )}
                         <button
@@ -595,8 +1085,18 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
               })
             ) : (
               <tr>
-                <td colSpan={9} style={{ textAlign: 'center', padding: '32px', color: '#64748b' }}>
-                  No hay requisiciones que coincidan con los filtros actuales.
+                <td colSpan={9} style={{ padding: '24px' }}>
+                  <div className="mq-empty-state">
+                    <i className="fa-solid fa-filter-circle-xmark" style={{ fontSize: '1.5rem', color: '#475569' }}></i>
+                    <div style={{ fontWeight: 700, color: '#0f172a' }}>
+                      No hay requisiciones que coincidan con los filtros actuales
+                    </div>
+                    {hasActiveFilters && (
+                      <button type="button" className="mq-btn mq-btn-primary mq-btn-sm" onClick={handleClearFilters}>
+                        <i className="fa-solid fa-rotate-left"></i> Limpiar filtros
+                      </button>
+                    )}
+                  </div>
                 </td>
               </tr>
             )}
@@ -613,98 +1113,348 @@ export default function RequisicionesTab({ requisiciones, referencias, userName 
         itemLabel="requisiciones"
       />
 
-      {/* Modal: Register Production Progress */}
-      {producingItem && (
-        <div className="mq-modal-overlay">
-          <div className="mq-modal-content" style={{ maxWidth: '520px' }}>
-            <div className="mq-modal-header">
-              <h3>
-                <i className="fa-solid fa-industry" style={{ color: '#059669', marginRight: '8px' }}></i>
-                Registrar Producción — {producingItem.marquilla}
-              </h3>
-              <button type="button" className="mq-btn mq-btn-sm" onClick={() => setProducingItem(null)}>
-                ✕
-              </button>
-            </div>
-
-            <div
-              style={{
-                background: '#f8fafc',
-                border: '1px solid #e2e8f0',
-                borderRadius: '10px',
-                padding: '12px 14px',
-                marginBottom: '16px',
-                fontSize: '0.86rem',
-              }}
-            >
-              <div>
-                <strong>Área:</strong> {producingItem.area} • <strong>Pedido:</strong> {producingItem.pedido}
-                {producingItem.lote ? ` • Lote: ${producingItem.lote}` : ''}
+      {/* Modal: Historial de Abonos por Requisición */}
+      {historyItem && (() => {
+        const abonos = abonosByReqId.get(historyItem.id) || [];
+        const falt = Math.max(0, (historyItem.cantidadSolicitada || 0) - (historyItem.cantidadRealizada || 0));
+        const pct =
+          historyItem.cantidadSolicitada > 0
+            ? Math.min(100, Math.round(((historyItem.cantidadRealizada || 0) / historyItem.cantidadSolicitada) * 100))
+            : 0;
+        return (
+          <div className="mq-modal-overlay" onClick={() => setHistoryItem(null)}>
+            <div className="mq-modal-content" style={{ maxWidth: '580px' }} onClick={(e) => e.stopPropagation()}>
+              <div className="mq-modal-header">
+                <h3>
+                  <i className="fa-solid fa-clock-rotate-left" style={{ color: '#0f766e', marginRight: '8px' }}></i>
+                  Historial de Abonos — {historyItem.marquilla}
+                </h3>
+                <button type="button" className="mq-btn mq-btn-sm" onClick={() => setHistoryItem(null)}>
+                  <i className="fa-solid fa-xmark"></i>
+                </button>
               </div>
-              <div style={{ marginTop: '4px' }}>
-                <strong>Solicitada:</strong> {producingItem.cantidadSolicitada.toLocaleString('es-CO')} •{' '}
-                <strong>Realizada:</strong> {(producingItem.cantidadRealizada || 0).toLocaleString('es-CO')} •{' '}
-                <strong>Faltante:</strong>{' '}
-                {Math.max(0, producingItem.cantidadSolicitada - (producingItem.cantidadRealizada || 0)).toLocaleString('es-CO')}
-              </div>
-            </div>
 
-            <div className="mq-form-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
-              <div className="mq-field">
-                <label>Cantidad Producida Hoy *</label>
-                <input
-                  type="number"
-                  min="1"
-                  value={prodCantidad}
-                  onChange={(e) => setProdCantidad(e.target.value)}
-                  autoFocus
-                />
-              </div>
-              <div className="mq-field">
-                <label>Fecha de Producción *</label>
-                <input type="date" value={prodFecha} onChange={(e) => setProdFecha(e.target.value)} />
-              </div>
-            </div>
-
-            <div className="mq-field" style={{ marginBottom: '12px' }}>
-              <label>Nota de Producción (Opcional)</label>
-              <input
-                type="text"
-                value={prodObs}
-                onChange={(e) => setProdObs(e.target.value)}
-                placeholder="Ej: 3 mil cortadas y 7 mil en rollo, entregado a señora Nacha..."
-              />
-            </div>
-
-            <div className="mq-field" style={{ marginBottom: '18px' }}>
-              <label>Estado de Entrega</label>
-              <select
-                value={prodDestinoEntrega}
-                onChange={(e) => setProdDestinoEntrega(e.target.value as DestinoEntrega)}
+              <div
+                style={{
+                  background: '#f8fafc',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '10px',
+                  padding: '12px 14px',
+                  marginBottom: '14px',
+                  fontSize: '0.84rem',
+                  color: '#1e293b',
+                }}
               >
-                <option value="Pendiente">Pendiente por entregar (marcar luego el día real de entrega)</option>
-                <option value="Almacén">Entregado a Almacén hoy ({todayStr()})</option>
-                <option value="Producción">Entregado directo a Producción hoy ({todayStr()})</option>
-              </select>
-            </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                  <span>
+                    Solicitada: <strong>{(historyItem.cantidadSolicitada || 0).toLocaleString('es-CO')}</strong>
+                  </span>
+                  <span>
+                    Realizada: <strong style={{ color: '#059669' }}>{(historyItem.cantidadRealizada || 0).toLocaleString('es-CO')}</strong>
+                  </span>
+                  <span>
+                    Faltante: <strong style={{ color: falt > 0 ? '#b45309' : '#059669' }}>{falt.toLocaleString('es-CO')}</strong>
+                  </span>
+                  <span>
+                    Avance: <strong>{pct}%</strong>
+                  </span>
+                </div>
+                <div style={{ height: '6px', background: '#e2e8f0', borderRadius: '999px', overflow: 'hidden', marginTop: '8px' }}>
+                  <div style={{ width: `${pct}%`, height: '100%', background: pct >= 100 ? '#059669' : '#0284c7' }} />
+                </div>
+              </div>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-              <button type="button" className="mq-btn" onClick={() => setProducingItem(null)}>
-                Cancelar
-              </button>
-              <button
-                type="button"
-                className="mq-btn mq-btn-success"
-                disabled={savingProd}
-                onClick={handleConfirmProduction}
-              >
-                <i className="fa-solid fa-check-double"></i>
-                {savingProd ? 'Guardando...' : 'Confirmar y Sumar a Producción Diaria'}
-              </button>
+              {abonos.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '340px', overflowY: 'auto' }}>
+                  {abonos.map((ab, idx) => {
+                    const dest = ab.destinoEntrega || (ab.entregadoAlmacen ? 'Almacén' : 'Pendiente');
+                    const fEnt = ab.fechaEntrega || ab.fechaEntregaAlmacen || '';
+                    return (
+                      <div
+                        key={ab.id}
+                        style={{
+                          border: '1px solid #e2e8f0',
+                          borderLeft: `4px solid ${dest === 'Almacén' ? '#059669' : dest === 'Producción' ? '#4f46e5' : '#d97706'}`,
+                          borderRadius: '9px',
+                          padding: '10px 12px',
+                          background: '#ffffff',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '10px',
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.88rem' }}>
+                            Abono #{abonos.length - idx} — {(ab.cantidad || 0).toLocaleString('es-CO')} uds
+                          </div>
+                          <div style={{ fontSize: '0.77rem', color: '#475569', marginTop: '2px' }}>
+                            Producido el <strong>{formatDateCO(ab.fecha)}</strong>
+                            {ab.registradoPor ? ` • Por ${ab.registradoPor}` : ''}
+                          </div>
+                          {ab.observacion && (
+                            <div style={{ fontSize: '0.76rem', color: '#475569', fontStyle: 'italic', marginTop: '3px' }}>
+                              {cleanNoteText(ab.observacion)}
+                            </div>
+                          )}
+                        </div>
+                        <span
+                          className={`mq-badge ${
+                            dest === 'Almacén' ? 'badge-cumplido' : dest === 'Producción' ? 'badge-toalla' : 'badge-pendiente'
+                          }`}
+                        >
+                          {dest === 'Pendiente'
+                            ? 'Pendiente entrega'
+                            : `${dest}${fEnt ? ` (${formatDateCO(fEnt)})` : ''}`}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="mq-empty-state" style={{ padding: '22px' }}>
+                  <i className="fa-solid fa-clock-rotate-left" style={{ fontSize: '1.4rem', color: '#475569' }}></i>
+                  <div style={{ fontSize: '0.86rem', color: '#475569' }}>
+                    No se encontraron registros individuales vinculados (este registro puede corresponder a una importación histórica anterior).
+                  </div>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '14px' }}>
+                <button type="button" className="mq-btn mq-btn-primary" onClick={() => setHistoryItem(null)}>
+                  Cerrar
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
+
+      {/* Modal: Register Production Progress / Abono Parcial */}
+      {producingItem && (() => {
+        const faltanteActual = Math.max(0, (producingItem.cantidadSolicitada || 0) - (producingItem.cantidadRealizada || 0));
+        const qtyNum = Number(prodCantidad) || 0;
+        const previewRealizada = (producingItem.cantidadRealizada || 0) + qtyNum;
+        const previewFaltante = Math.max(0, (producingItem.cantidadSolicitada || 0) - previewRealizada);
+        const previewExcedente = Math.max(0, previewRealizada - (producingItem.cantidadSolicitada || 0));
+        const seraCumplido = qtyNum > 0 && previewRealizada >= (producingItem.cantidadSolicitada || 0);
+
+        return (
+          <div className="mq-modal-overlay" onClick={() => !savingProd && setProducingItem(null)}>
+            <div className="mq-modal-content" style={{ maxWidth: '540px' }} onClick={(e) => e.stopPropagation()}>
+              <div className="mq-modal-header">
+                <h3>
+                  <i
+                    className={`fa-solid ${prodMode === 'abonar' ? 'fa-layer-group' : 'fa-check-double'}`}
+                    style={{ color: prodMode === 'abonar' ? '#0f766e' : '#059669', marginRight: '8px' }}
+                  ></i>
+                  {prodMode === 'abonar' ? 'Abonar a Requisición' : 'Completar Requisición'} — {producingItem.marquilla}
+                </h3>
+                <button type="button" className="mq-btn mq-btn-sm" onClick={() => setProducingItem(null)} disabled={savingProd}>
+                  ✕
+                </button>
+              </div>
+
+              <div
+                style={{
+                  background: '#f8fafc',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '10px',
+                  padding: '12px 14px',
+                  marginBottom: '14px',
+                  fontSize: '0.86rem',
+                  color: '#1e293b',
+                }}
+              >
+                <div>
+                  <strong>Área:</strong> {producingItem.area} • <strong>Pedido:</strong> {producingItem.pedido}
+                  {producingItem.lote ? ` • Lote: ${producingItem.lote}` : ''}
+                </div>
+                <div style={{ marginTop: '4px' }}>
+                  <strong>Solicitada:</strong> {producingItem.cantidadSolicitada.toLocaleString('es-CO')} •{' '}
+                  <strong>Ya realizada:</strong> {(producingItem.cantidadRealizada || 0).toLocaleString('es-CO')} •{' '}
+                  <strong>Faltante actual:</strong>{' '}
+                  <span style={{ color: '#b45309', fontWeight: 700 }}>{faltanteActual.toLocaleString('es-CO')}</span>
+                </div>
+              </div>
+
+              {(() => {
+                const existsInCatalog = Boolean(
+                  findMatchingReferencia(referencias, producingItem.marquilla, producingItem.medida)
+                );
+                const aprob = !existsInCatalog
+                  ? findMatchingAprobacion(aprobaciones, producingItem.marquilla, producingItem.medida)
+                  : null;
+                if (existsInCatalog || aprob?.firma) return null;
+                return (
+                  <div
+                    style={{
+                      background: '#fffbeb',
+                      border: '1px solid #fcd34d',
+                      borderRadius: '10px',
+                      padding: '10px 14px',
+                      marginBottom: '14px',
+                      fontSize: '0.82rem',
+                      color: '#92400e',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '10px',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span>
+                      <i className="fa-solid fa-triangle-exclamation" style={{ marginRight: '6px' }}></i>
+                      {aprob
+                        ? `Atención: la aprobación ${aprob.consecutivo} aún está pendiente de firma por Ventas.`
+                        : 'Atención: esta marquilla no figura en el catálogo ni tiene Formato de Aprobación firmado.'}
+                    </span>
+                    {!aprob && (
+                      <button
+                        type="button"
+                        className="mq-btn mq-btn-sm mq-btn-teal"
+                        onClick={() => {
+                          const target = producingItem;
+                          setProducingItem(null);
+                          onRequestAprobacion({
+                            marquillaReferencia: target.medida
+                              ? `${target.marquilla} ${normalizeMedida(target.medida)}`
+                              : target.marquilla,
+                            pedido: target.pedido,
+                            area: target.area,
+                            medida: normalizeMedida(target.medida),
+                            presentacion: target.presentacion,
+                          });
+                        }}
+                      >
+                        <i className="fa-solid fa-stamp"></i> Crear Aprobación
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
+
+              <div className="mq-form-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
+                <div className="mq-field">
+                  <label>{prodMode === 'abonar' ? 'Cantidad a Abonar Hoy *' : 'Cantidad Producida Real *'}</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={prodCantidad}
+                    onChange={(e) => setProdCantidad(e.target.value)}
+                    placeholder={
+                      faltanteActual > 1
+                        ? `Ej: ${Math.floor(faltanteActual / 2)} (faltan ${faltanteActual.toLocaleString('es-CO')})`
+                        : 'Cantidad producida'
+                    }
+                    autoFocus
+                  />
+                </div>
+                <div className="mq-field">
+                  <label>Fecha de Producción *</label>
+                  <input type="date" value={prodFecha} onChange={(e) => setProdFecha(e.target.value)} />
+                </div>
+              </div>
+
+              {/* Quick fill helpers */}
+              {faltanteActual > 1 && (
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '-4px', marginBottom: '12px' }}>
+                  <button
+                    type="button"
+                    className="mq-pill"
+                    onClick={() => setProdCantidad(String(Math.floor(faltanteActual / 2)))}
+                  >
+                    50% ({Math.floor(faltanteActual / 2).toLocaleString('es-CO')} uds)
+                  </button>
+                  <button
+                    type="button"
+                    className="mq-pill"
+                    onClick={() => setProdCantidad(String(faltanteActual))}
+                  >
+                    Todo el faltante ({faltanteActual.toLocaleString('es-CO')} uds)
+                  </button>
+                </div>
+              )}
+
+              {/* Live Result Preview */}
+              {qtyNum > 0 && (
+                <div
+                  style={{
+                    background: seraCumplido ? '#ecfdf5' : '#e0f2fe',
+                    border: `1px solid ${seraCumplido ? '#6ee7b7' : '#7dd3fc'}`,
+                    color: seraCumplido ? '#065f46' : '#0c4a6e',
+                    borderRadius: '10px',
+                    padding: '10px 14px',
+                    marginBottom: '14px',
+                    fontSize: '0.83rem',
+                    fontWeight: 600,
+                  }}
+                >
+                  <i className={`fa-solid ${seraCumplido ? 'fa-circle-check' : 'fa-clock'}`} style={{ marginRight: '6px' }}></i>
+                  Acumulado tras guardar:{' '}
+                  <strong>
+                    {previewRealizada.toLocaleString('es-CO')} / {producingItem.cantidadSolicitada.toLocaleString('es-CO')}
+                  </strong>{' '}
+                  •{' '}
+                  {previewFaltante > 0 ? (
+                    <>
+                      Quedarán <strong>{previewFaltante.toLocaleString('es-CO')}</strong> pendientes (Estado:{' '}
+                      <strong>Parcial</strong>)
+                    </>
+                  ) : (
+                    <>
+                      Estado pasará a <strong>Cumplido</strong>
+                      {previewExcedente > 0 ? ` (+${previewExcedente.toLocaleString('es-CO')} uds sobre lo solicitado)` : ''}
+                    </>
+                  )}
+                </div>
+              )}
+
+              <div className="mq-field" style={{ marginBottom: '12px' }}>
+                <label>Nota de Producción (Opcional)</label>
+                <input
+                  type="text"
+                  value={prodObs}
+                  onChange={(e) => setProdObs(e.target.value)}
+                  placeholder="Ej: primer abono del turno, resto se termina mañana..."
+                />
+              </div>
+
+              <div className="mq-field" style={{ marginBottom: '18px' }}>
+                <label>Estado de Entrega</label>
+                <select
+                  value={prodDestinoEntrega}
+                  onChange={(e) => setProdDestinoEntrega(e.target.value as DestinoEntrega)}
+                >
+                  <option value="Pendiente">Pendiente por entregar (marcar luego el día real de entrega)</option>
+                  <option value="Almacén">Entregado a Almacén hoy ({formatDateCO(getLocalTodayStr())})</option>
+                  <option value="Producción">Entregado directo a Producción hoy ({formatDateCO(getLocalTodayStr())})</option>
+                </select>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                <button type="button" className="mq-btn" onClick={() => setProducingItem(null)} disabled={savingProd}>
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  className={`mq-btn ${prodMode === 'abonar' && !seraCumplido ? 'mq-btn-teal' : 'mq-btn-success'}`}
+                  disabled={savingProd || qtyNum <= 0}
+                  onClick={handleConfirmProduction}
+                >
+                  <i className={`fa-solid ${prodMode === 'abonar' && !seraCumplido ? 'fa-plus' : 'fa-check-double'}`}></i>
+                  {savingProd
+                    ? 'Guardando...'
+                    : prodMode === 'abonar' && !seraCumplido
+                      ? 'Registrar Abono y Sumar a Producción'
+                      : 'Confirmar y Sumar a Producción Diaria'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

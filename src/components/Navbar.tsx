@@ -109,11 +109,11 @@ export default function Navbar() {
         <div className="nav-brand">
           <Link href={homeHref}>
             <Image 
-              src="/img/logo-contexsas.png" 
-              alt="Contexsas Logo"
-              width={160}
-              height={50}
-              style={{ objectFit: 'contain' }}
+              src="/img/logo-contexsas-white.png" 
+              alt="Compañía Nacional de Textiles S.A.S."
+              width={130}
+              height={54}
+              style={{ objectFit: 'contain', height: '48px', width: 'auto' }}
             />
           </Link>
         </div>

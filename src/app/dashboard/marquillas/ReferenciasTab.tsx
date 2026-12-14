@@ -4,19 +4,16 @@ import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from '
 import { db } from '@/lib/firebase';
 import PaginationBar from './PaginationBar';
 import { MarquillaArea, MarquillaPresentacion, MarquillaReferencia } from './types';
+import { cleanNoteText, getLocalTodayStr, normalizeForSearch, normalizeMedida } from './utils';
 
 interface Props {
   referencias: MarquillaReferencia[];
   userName: string;
 }
 
-function todayStr() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
 export default function ReferenciasTab({ referencias, userName }: Props) {
   const [showForm, setShowForm] = useState(false);
+  const [showMoreFields, setShowMoreFields] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editingItem, setEditingItem] = useState<MarquillaReferencia | null>(null);
 
@@ -41,21 +38,29 @@ export default function ReferenciasTab({ referencias, userName }: Props) {
   }, [search, areaFilter, siesaFilter]);
 
   const filtered = useMemo(() => {
-    const q = search.toLowerCase().trim();
+    const q = normalizeForSearch(search);
     return referencias.filter((r) => {
       if (areaFilter !== 'Todas' && r.area !== areaFilter) return false;
       if (siesaFilter === 'ConSiesa' && !r.codigoSiesa) return false;
       if (siesaFilter === 'SinSiesa' && r.codigoSiesa) return false;
       if (!q) return true;
       return (
-        (r.referencia || '').toLowerCase().includes(q) ||
-        (r.medida || '').toLowerCase().includes(q) ||
-        (r.codigoSiesa || '').toLowerCase().includes(q) ||
-        (r.composicion || '').toLowerCase().includes(q) ||
-        (r.observacion || '').toLowerCase().includes(q)
+        normalizeForSearch(r.referencia).includes(q) ||
+        normalizeForSearch(r.medida).includes(q) ||
+        normalizeForSearch(r.codigoSiesa).includes(q) ||
+        normalizeForSearch(r.composicion).includes(q) ||
+        normalizeForSearch(r.observacion).includes(q)
       );
     });
   }, [referencias, search, areaFilter, siesaFilter]);
+
+  const hasActiveFilters = search.trim() !== '' || areaFilter !== 'Todas' || siesaFilter !== 'Todas';
+
+  const handleClearFilters = () => {
+    setSearch('');
+    setAreaFilter('Todas');
+    setSiesaFilter('Todas');
+  };
 
   const paginated = useMemo(() => {
     const start = (page - 1) * pageSize;
@@ -82,13 +87,14 @@ export default function ReferenciasTab({ referencias, userName }: Props) {
     setCodigoSiesa(item.codigoSiesa || '');
     setComposicion(item.composicion || '');
     setObservacion(item.observacion || '');
+    setShowMoreFields(Boolean(item.codigoSiesa || item.composicion || item.observacion));
     setShowForm(true);
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanRef = referencia.trim().toUpperCase();
-    const cleanMed = medida.trim().toUpperCase().replace(/\s*[*×]\s*/g, 'X');
+    const cleanMed = normalizeMedida(medida);
     const cleanCode = codigoSiesa.trim().toUpperCase();
 
     if (!cleanRef) {
@@ -101,7 +107,7 @@ export default function ReferenciasTab({ referencias, userName }: Props) {
       const exists = referencias.find(
         (r) =>
           r.referencia.trim().toUpperCase() === cleanRef &&
-          (r.medida || '').trim().toUpperCase() === cleanMed &&
+          normalizeMedida(r.medida) === cleanMed &&
           r.area === area
       );
       if (exists) {
@@ -119,7 +125,7 @@ export default function ReferenciasTab({ referencias, userName }: Props) {
         presentacion,
         codigoSiesa: cleanCode,
         composicion: composicion.trim(),
-        observacion: observacion.trim(),
+        observacion: cleanNoteText(observacion),
       };
 
       if (editingItem) {
@@ -152,7 +158,7 @@ export default function ReferenciasTab({ referencias, userName }: Props) {
   const handleExportCsv = () => {
     const headers = ['Área', 'Referencia / Marquilla', 'Medida', 'Presentación', 'Código SIESA', 'Composición / Detalle', 'Observación'];
     const rows = filtered.map((r) =>
-      [r.area, r.referencia, r.medida, r.presentacion, r.codigoSiesa, r.composicion, r.observacion || '']
+      [r.area, r.referencia, normalizeMedida(r.medida), r.presentacion, r.codigoSiesa, r.composicion, cleanNoteText(r.observacion)]
         .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
         .join(',')
     );
@@ -161,7 +167,7 @@ export default function ReferenciasTab({ referencias, userName }: Props) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `catalogo_referencias_marquillas_${todayStr()}.csv`;
+    a.download = `catalogo_referencias_marquillas_${getLocalTodayStr()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -194,94 +200,156 @@ export default function ReferenciasTab({ referencias, userName }: Props) {
             type="button"
             className="mq-btn mq-btn-primary"
             onClick={() => {
-              if (showForm) {
-                resetForm();
-                setShowForm(false);
-              } else {
-                resetForm();
-                setShowForm(true);
-              }
+              resetForm();
+              setShowForm(true);
             }}
           >
-            <i className={`fa-solid ${showForm ? 'fa-xmark' : 'fa-plus'}`}></i>
-            {showForm ? 'Cancelar' : 'Nueva Referencia'}
+            <i className="fa-solid fa-plus"></i>
+            Nueva Referencia
           </button>
         </div>
       </div>
 
-      {/* Create / Edit Form */}
+      {/* Create / Edit Modal */}
       {showForm && (
-        <form onSubmit={handleSave} className="mq-form-box">
-          <h4 style={{ margin: '0 0 12px 0', color: '#0f172a' }}>
-            {editingItem ? `Editar Referencia: ${editingItem.referencia}` : 'Registrar Nueva Referencia de Marquilla'}
-          </h4>
-          <div className="mq-form-grid">
-            <div className="mq-field">
-              <label>Área / Línea *</label>
-              <select value={area} onChange={(e) => setArea(e.target.value as MarquillaArea)}>
-                <option value="Toalla">Toalla</option>
-                <option value="Hamaca">Hamaca</option>
-                <option value="Maquila / Otras">Maquila / Otras</option>
-              </select>
+        <div
+          className="mq-modal-overlay"
+          onClick={() => {
+            if (!saving) {
+              resetForm();
+              setShowForm(false);
+            }
+          }}
+        >
+          <div className="mq-modal-content" style={{ maxWidth: '560px' }} onClick={(e) => e.stopPropagation()}>
+            <div className="mq-modal-header">
+              <h3>
+                <i className="fa-solid fa-book" style={{ color: '#0f766e', marginRight: '8px' }}></i>
+                {editingItem ? `Editar Referencia: ${editingItem.referencia}` : 'Nueva Referencia de Marquilla'}
+              </h3>
+              <button
+                type="button"
+                className="mq-btn mq-btn-sm"
+                onClick={() => {
+                  resetForm();
+                  setShowForm(false);
+                }}
+                disabled={saving}
+              >
+                <i className="fa-solid fa-xmark"></i>
+              </button>
             </div>
-            <div className="mq-field">
-              <label>Referencia / Marquilla *</label>
-              <input
-                type="text"
-                value={referencia}
-                onChange={(e) => setReferencia(e.target.value)}
-                placeholder="Ej: TELARY CON INSTRUCCIONES, BRH30-28..."
-                required
-              />
-            </div>
-            <div className="mq-field">
-              <label>Medida</label>
-              <input
-                type="text"
-                value={medida}
-                onChange={(e) => setMedida(e.target.value)}
-                placeholder="Ej: 70X140, 160X260, UNICA"
-              />
-            </div>
-            <div className="mq-field">
-              <label>Presentación Habitual</label>
-              <select value={presentacion} onChange={(e) => setPresentacion(e.target.value as MarquillaPresentacion)}>
-                <option value="Cortadas">Cortadas</option>
-                <option value="Rollo">Rollo</option>
-                <option value="Mixto">Mixto</option>
-              </select>
-            </div>
-            <div className="mq-field">
-              <label>Código en SIESA (Opcional)</label>
-              <input
-                type="text"
-                value={codigoSiesa}
-                onChange={(e) => setCodigoSiesa(e.target.value.toUpperCase())}
-                placeholder="Ej: MARQHSINU100%ALG145X190"
-              />
-            </div>
-            <div className="mq-field">
-              <label>Composición / Detalle</label>
-              <input
-                type="text"
-                value={composicion}
-                onChange={(e) => setComposicion(e.target.value)}
-                placeholder="Ej: 100% Algodón, 550 grs..."
-              />
-            </div>
-          </div>
+            <form onSubmit={handleSave}>
+              <div className="mq-field" style={{ marginBottom: '12px' }}>
+                <label>Referencia / Marquilla *</label>
+                <input
+                  type="text"
+                  value={referencia}
+                  onChange={(e) => setReferencia(e.target.value)}
+                  placeholder="Ej: TELARY CON INSTRUCCIONES, BRH30-28..."
+                  required
+                />
+              </div>
 
-          <div className="mq-field" style={{ marginBottom: '14px' }}>
-            <label>Observación (Opcional)</label>
-            <input
-              type="text"
-              value={observacion}
-              onChange={(e) => setObservacion(e.target.value)}
-              placeholder="Notas sobre código de barras, cliente o especificaciones..."
-            />
-          </div>
+              <div className="mq-form-grid" style={{ gridTemplateColumns: '1fr 1fr', marginBottom: '12px' }}>
+                <div className="mq-field">
+                  <label>Área / Línea *</label>
+                  <select value={area} onChange={(e) => setArea(e.target.value as MarquillaArea)}>
+                    <option value="Toalla">Toalla</option>
+                    <option value="Hamaca">Hamaca</option>
+                    <option value="Maquila / Otras">Maquila / Otras</option>
+                  </select>
+                </div>
+                <div className="mq-field">
+                  <label>Medida</label>
+                  <input
+                    type="text"
+                    value={medida}
+                    onChange={(e) => setMedida(e.target.value)}
+                    onBlur={() => setMedida((v) => normalizeMedida(v))}
+                    placeholder="Ej: 70x140, UNICA"
+                  />
+                </div>
+                <div className="mq-field" style={{ gridColumn: '1 / -1' }}>
+                  <label>Presentación Habitual</label>
+                  <select value={presentacion} onChange={(e) => setPresentacion(e.target.value as MarquillaPresentacion)}>
+                    <option value="Cortadas">Cortadas</option>
+                    <option value="Rollo">Rollo</option>
+                    <option value="Mixto">Mixto</option>
+                  </select>
+                </div>
+              </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <div style={{ marginBottom: '14px' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowMoreFields((v) => !v)}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    border: '1px dashed #cbd5e1',
+                    background: '#f8fafc',
+                    color: '#334155',
+                    fontSize: '0.8rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span>
+                    <i className={`fa-solid ${showMoreFields ? 'fa-chevron-up' : 'fa-sliders'}`} style={{ marginRight: '7px', color: '#0f766e' }}></i>
+                    {showMoreFields ? 'Ocultar datos técnicos' : 'Más datos (Código SIESA, Composición, Observación)'}
+                  </span>
+                </button>
+
+                {showMoreFields && (
+                  <div
+                    style={{
+                      marginTop: '10px',
+                      padding: '12px',
+                      background: '#f8fafc',
+                      border: '1px solid #e2e8f0',
+                      borderRadius: '10px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '10px',
+                    }}
+                  >
+                    <div className="mq-field">
+                      <label>Código en SIESA (Opcional)</label>
+                      <input
+                        type="text"
+                        value={codigoSiesa}
+                        onChange={(e) => setCodigoSiesa(e.target.value.toUpperCase())}
+                        placeholder="Ej: MARQHSINU100%ALG145X190"
+                      />
+                    </div>
+                    <div className="mq-field">
+                      <label>Composición / Detalle</label>
+                      <input
+                        type="text"
+                        value={composicion}
+                        onChange={(e) => setComposicion(e.target.value)}
+                        placeholder="Ej: 100% Algodón, 550 grs..."
+                      />
+                    </div>
+                    <div className="mq-field">
+                      <label>Observación (Opcional)</label>
+                      <input
+                        type="text"
+                        value={observacion}
+                        onChange={(e) => setObservacion(e.target.value)}
+                        placeholder="Notas sobre código de barras o cliente..."
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', paddingTop: '12px', borderTop: '1px solid #e2e8f0' }}>
             <button
               type="button"
               className="mq-btn"
@@ -289,6 +357,7 @@ export default function ReferenciasTab({ referencias, userName }: Props) {
                 resetForm();
                 setShowForm(false);
               }}
+              disabled={saving}
             >
               Cancelar
             </button>
@@ -297,7 +366,9 @@ export default function ReferenciasTab({ referencias, userName }: Props) {
               {saving ? 'Guardando...' : editingItem ? 'Actualizar Referencia' : 'Guardar Referencia'}
             </button>
           </div>
-        </form>
+            </form>
+          </div>
+        </div>
       )}
 
       {/* Summary Strip */}
@@ -409,12 +480,12 @@ export default function ReferenciasTab({ referencias, userName }: Props) {
                   <td>
                     <strong style={{ color: '#0f172a' }}>{item.referencia}</strong>
                     {item.observacion && (
-                      <div style={{ fontSize: '0.75rem', color: '#64748b', fontStyle: 'italic' }}>
-                        {item.observacion}
+                      <div style={{ fontSize: '0.75rem', color: '#475569', fontStyle: 'italic' }}>
+                        {cleanNoteText(item.observacion)}
                       </div>
                     )}
                   </td>
-                  <td style={{ fontWeight: 600 }}>{item.medida || '---'}</td>
+                  <td style={{ fontWeight: 600 }}>{normalizeMedida(item.medida) || '---'}</td>
                   <td>{item.presentacion || 'Cortadas'}</td>
                   <td>
                     {item.codigoSiesa ? (
@@ -459,8 +530,18 @@ export default function ReferenciasTab({ referencias, userName }: Props) {
               ))
             ) : (
               <tr>
-                <td colSpan={7} style={{ textAlign: 'center', padding: '32px', color: '#64748b' }}>
-                  No se encontraron referencias que coincidan con tu búsqueda.
+                <td colSpan={7} style={{ padding: '24px' }}>
+                  <div className="mq-empty-state">
+                    <i className="fa-solid fa-filter-circle-xmark" style={{ fontSize: '1.5rem', color: '#475569' }}></i>
+                    <div style={{ fontWeight: 700, color: '#0f172a' }}>
+                      No se encontraron referencias que coincidan con los filtros actuales
+                    </div>
+                    {hasActiveFilters && (
+                      <button type="button" className="mq-btn mq-btn-primary mq-btn-sm" onClick={handleClearFilters}>
+                        <i className="fa-solid fa-rotate-left"></i> Limpiar filtros
+                      </button>
+                    )}
+                  </div>
                 </td>
               </tr>
             )}
@@ -480,3 +561,4 @@ export default function ReferenciasTab({ referencias, userName }: Props) {
     </div>
   );
 }
+
