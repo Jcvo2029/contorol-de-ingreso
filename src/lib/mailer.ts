@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import nodemailer from 'nodemailer';
 import type { Attachment } from 'nodemailer/lib/mailer';
+import { findEmailPasswordForPersona } from '@/lib/emailPasswordsCatalog';
 
 const LOGO_CID = 'logo-contex@contexsas.com';
 
@@ -62,14 +63,15 @@ export interface SolicitudSiesaEmailPayload {
 }
 
 export function getSmtpConfig() {
-  const host = (process.env.SMTP_HOST || '').trim();
+  const host = (process.env.SMTP_HOST || 'mail.contexsas.com').trim();
   const port = Number(process.env.SMTP_PORT || '465') || 465;
   const secure =
     process.env.SMTP_SECURE !== undefined
       ? process.env.SMTP_SECURE.toLowerCase() === 'true'
       : port === 465;
-  const user = (process.env.SMTP_USER || '').trim();
-  const pass = process.env.SMTP_PASS || '';
+  const user = (process.env.SMTP_USER || 'archivos@contexsas.com').trim();
+  const pass =
+    process.env.SMTP_PASS || findEmailPasswordForPersona(undefined, user)?.password || '';
   const fromName = (process.env.SMTP_FROM_NAME || 'Control de Marquillas - CONTEX S.A.S.').trim();
   const fromEmail = (process.env.SMTP_FROM_EMAIL || user).trim();
   const rejectUnauthorized =
