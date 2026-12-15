@@ -84,6 +84,7 @@ export default function RequisicionesTab({
   const [prioridad, setPrioridad] = useState<MarquillaPrioridad>('Normal');
   const [cantidadSolicitada, setCantidadSolicitada] = useState('');
   const [observacion, setObservacion] = useState('');
+  const [esMarquillaNuevaChoice, setEsMarquillaNuevaChoice] = useState<'pendiente' | 'nueva' | 'existente'>('pendiente');
   const [autoRescheduleSameDay, setAutoRescheduleSameDay] = useState(true);
   const [forceBumpNormalToday, setForceBumpNormalToday] = useState(false);
   const [rescheduleToast, setRescheduleToast] = useState<string[] | null>(null);
@@ -172,10 +173,35 @@ export default function RequisicionesTab({
       return;
     }
 
+    const cleanMarquilla = marquilla.trim().toUpperCase();
+    const refExistsOnSubmit = findMatchingReferencia(referencias, cleanMarquilla, medida);
+    const aprobExistsOnSubmit = !refExistsOnSubmit
+      ? findMatchingAprobacion(aprobaciones, cleanMarquilla, medida)
+      : null;
+
+    if (!refExistsOnSubmit && !aprobExistsOnSubmit && esMarquillaNuevaChoice === 'pendiente') {
+      alert('Indica primero si esta marquilla es nueva o si ya existía para agregarla al catálogo.');
+      return;
+    }
+
     setSaving(true);
     try {
       const targetFechaProg = fechaProgramada || fechaSolicitud || getLocalTodayStr();
-      const cleanMarquilla = marquilla.trim().toUpperCase();
+
+      // Si el usuario indicó que ya existía (solo faltaba en el catálogo), la registramos automáticamente
+      if (!refExistsOnSubmit && !aprobExistsOnSubmit && esMarquillaNuevaChoice === 'existente') {
+        await addDoc(collection(db, 'marquillas_referencias'), {
+          referencia: cleanMarquilla,
+          area,
+          medida: normalizeMedida(medida),
+          presentacion,
+          codigoSiesa: '',
+          composicion: '',
+          observacion: 'Referencia existente agregada desde Requisición',
+          creadoPor: userName,
+          createdAt: serverTimestamp(),
+        });
+      }
 
       // Calcular reprogramación inteligente de pendientes existentes si este pedido se agenda con conflicto
       const cfg = loadScheduleConfig();
@@ -258,6 +284,7 @@ export default function RequisicionesTab({
       setLote('');
       setCantidadSolicitada('');
       setObservacion('');
+      setEsMarquillaNuevaChoice('pendiente');
       setPrioridad('Normal');
       setForceBumpNormalToday(false);
       setShowForm(false);
@@ -493,9 +520,13 @@ export default function RequisicionesTab({
                 <SearchableReferenciaSelect
                   value={marquilla}
                   referencias={referencias}
-                  onChangeText={setMarquilla}
+                  onChangeText={(txt) => {
+                    setMarquilla(txt);
+                    setEsMarquillaNuevaChoice('pendiente');
+                  }}
                   onSelectReferencia={(found) => {
                     setMarquilla(found.referencia);
+                    setEsMarquillaNuevaChoice('pendiente');
                     if (found.medida) setMedida(normalizeMedida(found.medida));
                     if (found.presentacion) setPresentacion(found.presentacion);
                     setArea(found.area);
@@ -663,52 +694,112 @@ export default function RequisicionesTab({
                 </div>
               );
             }
+            const isApproved = isAprobacionAprobada(aprobMatch);
+            if (aprobMatch) {
+              return (
+                <div
+                  style={{
+                    background: isApproved ? '#ecfdf5' : '#fffbeb',
+                    border: `1px solid ${isApproved ? '#a7f3d0' : '#fcd34d'}`,
+                    color: isApproved ? '#065f46' : '#92400e',
+                    borderRadius: '8px',
+                    padding: '9px 12px',
+                    marginBottom: '12px',
+                    fontSize: '0.82rem',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                  }}
+                >
+                  <i className={`fa-solid ${isApproved ? 'fa-stamp' : 'fa-triangle-exclamation'}`}></i>
+                  <span>
+                    {isApproved
+                      ? `Marquilla nueva aprobada por Ventas (${aprobMatch.consecutivo}). Lista para imprimir.`
+                      : `Marquilla nueva con aprobación ${aprobMatch.consecutivo} pendiente por Ventas.`}
+                  </span>
+                </div>
+              );
+            }
             return (
               <div
                 style={{
-                  background: aprobMatch?.firma ? '#ecfdf5' : '#fffbeb',
-                  border: `1px solid ${aprobMatch?.firma ? '#a7f3d0' : '#fcd34d'}`,
-                  color: aprobMatch?.firma ? '#065f46' : '#92400e',
-                  borderRadius: '8px',
-                  padding: '9px 12px',
+                  background: esMarquillaNuevaChoice === 'existente' ? '#f0fdfa' : '#fffbeb',
+                  border: `1px solid ${esMarquillaNuevaChoice === 'existente' ? '#99f6e4' : '#fcd34d'}`,
+                  color: esMarquillaNuevaChoice === 'existente' ? '#0f766e' : '#92400e',
+                  borderRadius: '10px',
+                  padding: '11px 13px',
                   marginBottom: '12px',
                   fontSize: '0.82rem',
                   display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '10px',
-                  flexWrap: 'wrap',
+                  flexDirection: 'column',
+                  gap: '9px',
                 }}
               >
-                <span>
-                  <i
-                    className={`fa-solid ${aprobMatch?.firma ? 'fa-stamp' : 'fa-triangle-exclamation'}`}
-                    style={{ marginRight: '7px' }}
-                  ></i>
-                  {aprobMatch?.firma
-                    ? `Marquilla nueva con Formato de Aprobación firmado (${aprobMatch.consecutivo}). Lista para imprimir.`
-                    : aprobMatch
-                      ? `Marquilla nueva con aprobación ${aprobMatch.consecutivo} pendiente de firma por Ventas.`
-                      : 'Marquilla nueva (no existe en el catálogo): requiere Diseño y Formato de Aprobación por Ventas antes de imprimir.'}
-                </span>
-                {!aprobMatch && (
+                <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: '7px' }}>
+                  <i className={`fa-solid ${esMarquillaNuevaChoice === 'existente' ? 'fa-book-bookmark' : 'fa-circle-question'}`}></i>
+                  <span>Esta referencia no está en el catálogo. ¿Es una marquilla nueva?</span>
+                </div>
+
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                   <button
                     type="button"
-                    className="mq-btn mq-btn-sm mq-btn-teal"
-                    onClick={() =>
-                      onRequestAprobacion({
-                        marquillaReferencia: medida.trim()
-                          ? `${marquilla.trim().toUpperCase()} ${normalizeMedida(medida)}`
-                          : marquilla.trim().toUpperCase(),
-                        pedido: pedido.trim(),
-                        area,
-                        medida: normalizeMedida(medida),
-                        presentacion,
-                      })
+                    className={`mq-btn mq-btn-sm ${esMarquillaNuevaChoice === 'nueva' ? 'mq-btn-primary' : ''}`}
+                    style={
+                      esMarquillaNuevaChoice === 'nueva'
+                        ? { background: '#d97706', borderColor: '#b45309', color: '#ffffff' }
+                        : undefined
                     }
+                    onClick={() => setEsMarquillaNuevaChoice('nueva')}
                   >
-                    <i className="fa-solid fa-stamp"></i> Ir a Aprobación
+                    <i className="fa-solid fa-sparkles"></i> Sí, es nueva (requiere aprobación)
                   </button>
+                  <button
+                    type="button"
+                    className={`mq-btn mq-btn-sm ${esMarquillaNuevaChoice === 'existente' ? 'mq-btn-teal' : ''}`}
+                    onClick={() => setEsMarquillaNuevaChoice('existente')}
+                  >
+                    <i className="fa-solid fa-check-double"></i> No, ya existía (agregar al catálogo)
+                  </button>
+                </div>
+
+                {esMarquillaNuevaChoice === 'nueva' && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '10px',
+                      flexWrap: 'wrap',
+                      paddingTop: '4px',
+                      borderTop: '1px dashed #fcd34d',
+                    }}
+                  >
+                    <span>Requiere Diseño y Formato de Aprobación por Ventas antes de imprimir.</span>
+                    <button
+                      type="button"
+                      className="mq-btn mq-btn-sm mq-btn-teal"
+                      onClick={() =>
+                        onRequestAprobacion({
+                          marquillaReferencia: medida.trim()
+                            ? `${marquilla.trim().toUpperCase()} ${normalizeMedida(medida)}`
+                            : marquilla.trim().toUpperCase(),
+                          pedido: pedido.trim(),
+                          area,
+                          medida: normalizeMedida(medida),
+                          presentacion,
+                        })
+                      }
+                    >
+                      <i className="fa-solid fa-stamp"></i> Ir a Aprobación
+                    </button>
+                  </div>
+                )}
+
+                {esMarquillaNuevaChoice === 'existente' && (
+                  <div style={{ fontSize: '0.8rem', color: '#0f766e' }}>
+                    <i className="fa-solid fa-circle-check" style={{ marginRight: '6px' }}></i>
+                    Al guardar la requisición, <strong>{marquilla.trim().toUpperCase()}</strong> se agregará automáticamente al catálogo de Referencias sin pedir aprobación de Ventas.
+                  </div>
                 )}
               </div>
             );
