@@ -1,6 +1,6 @@
 "use client";
 import React, { useState, useMemo, useEffect } from 'react';
-import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { addDoc, collection, deleteDoc, doc, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import PaginationBar from './PaginationBar';
 import { DraftSiesa, MarquillaReferencia, MarquillaSolicitudSiesa } from './types';
@@ -12,6 +12,26 @@ interface Props {
   userName: string;
   draftSiesa?: DraftSiesa | null;
   onClearDraft?: () => void;
+}
+
+interface SiesaDraftRow {
+  marquilla: string;
+  medida: string;
+  descripcion: string;
+  sugerencia: string;
+  sugerenciaManual: boolean;
+  referenciaId?: string;
+}
+
+function createEmptySiesaRow(): SiesaDraftRow {
+  return {
+    marquilla: '',
+    medida: '',
+    descripcion: '',
+    sugerencia: '',
+    sugerenciaManual: false,
+    referenciaId: '',
+  };
 }
 
 export default function SolicitudesSiesaTab({
@@ -39,16 +59,13 @@ export default function SolicitudesSiesaTab({
     SISTEMAS: 'soportesiesa@contexsas.com, sistemas@contexsas.com',
   });
   const [fechaSolicitud, setFechaSolicitud] = useState(getLocalTodayStr());
-  const [marquillaSolicitada, setMarquillaSolicitada] = useState('');
-  const [medida, setMedida] = useState('');
-  const [descripcion, setDescripcion] = useState('');
-  const [sugerenciaSiesa, setSugerenciaSiesa] = useState('');
-  const [sugerenciaManual, setSugerenciaManual] = useState(false);
-  const [draftRefId, setDraftRefId] = useState<string>('');
+  const [siesaItems, setSiesaItems] = useState<SiesaDraftRow[]>([createEmptySiesaRow()]);
   const [responsable, setResponsable] = useState('COMPRAS-MILADYS YEE');
   const [destinatarioEmail, setDestinatarioEmail] = useState('compras@contexsas.com');
   const [sendAutoEmail, setSendAutoEmail] = useState(true);
   const [sendingEmailId, setSendingEmailId] = useState<string | null>(null);
+  const [selectedPendingIds, setSelectedPendingIds] = useState<string[]>([]);
+  const [sendingBulkEmail, setSendingBulkEmail] = useState(false);
   const [toastMsg, setToastMsg] = useState<{ text: string; kind: 'ok' | 'warn' } | null>(null);
 
   const buildDefaultSugerencia = (ref: string) => {
@@ -56,11 +73,21 @@ export default function SolicitudesSiesaTab({
     return clean ? `MARQ${clean}` : '';
   };
 
-  const handleMarquillaChange = (val: string) => {
-    setMarquillaSolicitada(val);
-    if (!sugerenciaManual) {
-      setSugerenciaSiesa(buildDefaultSugerencia(val));
-    }
+  const updateSiesaRow = (index: number, patch: Partial<SiesaDraftRow>) => {
+    setSiesaItems((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  };
+
+  const handleRowMarquillaChange = (index: number, val: string) => {
+    setSiesaItems((prev) =>
+      prev.map((row, i) => {
+        if (i !== index) return row;
+        return {
+          ...row,
+          marquilla: val,
+          sugerencia: row.sugerenciaManual ? row.sugerencia : buildDefaultSugerencia(val),
+        };
+      })
+    );
   };
 
   const showToast = (text: string, kind: 'ok' | 'warn' = 'ok') => {
@@ -88,17 +115,18 @@ export default function SolicitudesSiesaTab({
     }
   };
 
-  const dispatchSiesaEmail = async (
-    recordId: string,
+  const dispatchSiesaEmailBatch = async (
+    recordIds: string[],
     params: {
       to: string;
       responsable: string;
       fechaSolicitud: string;
-      marquillaSolicitada: string;
-      medida?: string;
-      descripcion?: string;
-      sugerenciaSiesa?: string;
-      observacion?: string;
+      items: Array<{
+        marquilla: string;
+        medida?: string;
+        descripcion?: string;
+        sugerencia?: string;
+      }>;
       creadoPor?: string;
     }
   ): Promise<{ ok: boolean; sentTo?: string; error?: string }> => {
@@ -112,36 +140,44 @@ export default function SolicitudesSiesaTab({
             to: params.to,
             responsable: params.responsable,
             fechaSolicitud: params.fechaSolicitud,
-            marquillaSolicitada: params.marquillaSolicitada,
-            medida: params.medida || '',
-            descripcion: params.descripcion || params.observacion || '',
-            sugerenciaSiesa: params.sugerenciaSiesa || '',
-            observacion: params.observacion || '',
+            items: params.items,
             creadoPor: params.creadoPor || userName,
           },
         }),
       });
       const data = await res.json();
+      const batch = writeBatch(db);
       if (!res.ok || !data.ok) {
         const errText = data?.error || `HTTP ${res.status}`;
-        await updateDoc(doc(db, 'marquillas_solicitudes_siesa', recordId), {
-          destinatarioEmail: params.to,
-          emailError: errText,
-        }).catch(() => {});
+        recordIds.forEach((id) => {
+          batch.update(doc(db, 'marquillas_solicitudes_siesa', id), {
+            destinatarioEmail: params.to,
+            emailError: errText,
+          });
+        });
+        await batch.commit().catch(() => {});
         return { ok: false, error: errText };
       }
-      await updateDoc(doc(db, 'marquillas_solicitudes_siesa', recordId), {
-        destinatarioEmail: data.sentTo || params.to,
-        emailEnviado: true,
-        emailEnviadoEn: new Date().toISOString(),
-        emailError: '',
-      }).catch(() => {});
+      const sentAt = new Date().toISOString();
+      recordIds.forEach((id) => {
+        batch.update(doc(db, 'marquillas_solicitudes_siesa', id), {
+          destinatarioEmail: data.sentTo || params.to,
+          emailEnviado: true,
+          emailEnviadoEn: sentAt,
+          emailError: '',
+        });
+      });
+      await batch.commit().catch(() => {});
       return { ok: true, sentTo: data.sentTo || params.to };
     } catch (err: any) {
       const errText = err?.message || 'Error de red enviando correo';
-      await updateDoc(doc(db, 'marquillas_solicitudes_siesa', recordId), {
-        emailError: errText,
-      }).catch(() => {});
+      const batch = writeBatch(db);
+      recordIds.forEach((id) => {
+        batch.update(doc(db, 'marquillas_solicitudes_siesa', id), {
+          emailError: errText,
+        });
+      });
+      await batch.commit().catch(() => {});
       return { ok: false, error: errText };
     }
   };
@@ -163,15 +199,18 @@ export default function SolicitudesSiesaTab({
       const matchedRef =
         (item.referenciaId ? referencias.find((r) => r.id === item.referenciaId) : null) ||
         findMatchingReferencia(referencias, item.marquillaSolicitada);
-      const res = await dispatchSiesaEmail(item.id, {
+      const res = await dispatchSiesaEmailBatch([item.id], {
         to: target,
         responsable: item.responsable,
         fechaSolicitud: item.fechaSolicitud,
-        marquillaSolicitada: item.marquillaSolicitada,
-        medida: item.medida || matchedRef?.medida || '',
-        descripcion: item.descripcion || item.observacion || '',
-        sugerenciaSiesa: item.sugerenciaSiesa || buildDefaultSugerencia(item.marquillaSolicitada),
-        observacion: item.observacion,
+        items: [
+          {
+            marquilla: item.marquillaSolicitada,
+            medida: item.medida || matchedRef?.medida || 'SIN MEDIDAS',
+            descripcion: item.descripcion || item.observacion || '',
+            sugerencia: item.sugerenciaSiesa || buildDefaultSugerencia(item.marquillaSolicitada),
+          },
+        ],
         creadoPor: item.creadoPor || userName,
       });
       if (res.ok) {
@@ -184,6 +223,63 @@ export default function SolicitudesSiesaTab({
     }
   };
 
+  const handleSendBulkSelectedEmail = async () => {
+    const selectedDocs = solicitudes.filter(
+      (s) => s.estado === 'Pendiente' && selectedPendingIds.includes(s.id)
+    );
+    if (selectedDocs.length === 0) return;
+
+    const first = selectedDocs[0];
+    const suggestedTo =
+      (first.destinatarioEmail || '').trim() ||
+      defaultSiesaEmails[first.responsable] ||
+      'compras@contexsas.com';
+
+    const target = prompt(
+      `Enviar ${selectedDocs.length} marquillas en 1 solo correo.\nConfirma o edita el correo destinatario:`,
+      suggestedTo
+    );
+    if (!target || !target.trim()) return;
+
+    setSendingBulkEmail(true);
+    try {
+      const itemsPayload = selectedDocs.map((s) => {
+        const matchedRef =
+          (s.referenciaId ? referencias.find((r) => r.id === s.referenciaId) : null) ||
+          findMatchingReferencia(referencias, s.marquillaSolicitada);
+        return {
+          marquilla: s.marquillaSolicitada,
+          medida: s.medida || matchedRef?.medida || 'SIN MEDIDAS',
+          descripcion: s.descripcion || s.observacion || '',
+          sugerencia: s.sugerenciaSiesa || buildDefaultSugerencia(s.marquillaSolicitada),
+        };
+      });
+
+      const res = await dispatchSiesaEmailBatch(
+        selectedDocs.map((s) => s.id),
+        {
+          to: target.trim(),
+          responsable: first.responsable,
+          fechaSolicitud: getLocalTodayStr(),
+          items: itemsPayload,
+          creadoPor: userName,
+        }
+      );
+
+      if (res.ok) {
+        setSelectedPendingIds([]);
+        showToast(
+          `Correo enviado con ${selectedDocs.length} marquillas a ${res.sentTo}.`,
+          'ok'
+        );
+      } else {
+        showToast(`No se pudo enviar el correo agrupado: ${res.error}`, 'warn');
+      }
+    } finally {
+      setSendingBulkEmail(false);
+    }
+  };
+
   // Pre-fill form automatically when redirected from Producción Diaria (sin código SIESA)
   useEffect(() => {
     if (!draftSiesa) return;
@@ -191,11 +287,16 @@ export default function SolicitudesSiesaTab({
     const matched = draftSiesa.referenciaId
       ? referencias.find((r) => r.id === draftSiesa.referenciaId)
       : findMatchingReferencia(referencias, refText);
-    setMarquillaSolicitada(refText);
-    setMedida(normalizeMedida(draftSiesa.medida || matched?.medida || ''));
-    setSugerenciaSiesa(buildDefaultSugerencia(refText));
-    setSugerenciaManual(false);
-    setDraftRefId(draftSiesa.referenciaId || '');
+    setSiesaItems([
+      {
+        marquilla: refText,
+        medida: normalizeMedida(draftSiesa.medida || matched?.medida || ''),
+        descripcion: '',
+        sugerencia: buildDefaultSugerencia(refText),
+        sugerenciaManual: false,
+        referenciaId: draftSiesa.referenciaId || '',
+      },
+    ]);
     setShowForm(true);
     onClearDraft?.();
   }, [draftSiesa, onClearDraft, referencias]);
@@ -240,78 +341,97 @@ export default function SolicitudesSiesaTab({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!marquillaSolicitada.trim()) {
-      alert('Describe la marquilla que necesitas crear en SIESA.');
+    const validRows = siesaItems
+      .map((row) => {
+        const marquilla = row.marquilla.trim().toUpperCase();
+        const medida = normalizeMedida(row.medida) || 'SIN MEDIDAS';
+        const descripcion = cleanNoteText(row.descripcion).toUpperCase();
+        const sugerencia =
+          row.sugerencia.trim().toUpperCase() || buildDefaultSugerencia(marquilla);
+        return {
+          marquilla,
+          medida,
+          descripcion,
+          sugerencia,
+          referenciaId: row.referenciaId || '',
+        };
+      })
+      .filter((r) => r.marquilla.length > 0);
+
+    if (validRows.length === 0) {
+      alert('Ingresa al menos una marquilla para solicitar creación en SIESA.');
       return;
     }
+
     setSaving(true);
     try {
-      const matchedRef = draftRefId
-        ? referencias.find((r) => r.id === draftRefId) || null
-        : findMatchingReferencia(referencias, marquillaSolicitada);
       const finalFecha = fechaSolicitud || getLocalTodayStr();
-      const finalMarquilla = marquillaSolicitada.trim().toUpperCase();
-      const finalMedida = normalizeMedida(medida) || 'SIN MEDIDAS';
-      const finalDesc = cleanNoteText(descripcion).toUpperCase();
-      const finalSugerencia =
-        sugerenciaSiesa.trim().toUpperCase() || buildDefaultSugerencia(finalMarquilla);
       const finalResp = responsable.trim() || 'COMPRAS-MILADYS YEE';
       const finalDest = (destinatarioEmail || defaultSiesaEmails[finalResp] || '').trim();
 
-      const docRef = await addDoc(collection(db, 'marquillas_solicitudes_siesa'), {
-        fechaSolicitud: finalFecha,
-        marquillaSolicitada: finalMarquilla,
-        medida: finalMedida,
-        descripcion: finalDesc,
-        sugerenciaSiesa: finalSugerencia,
-        referenciaId: matchedRef?.id || draftRefId || '',
-        fechaCreacion: '',
-        codigoSiesa: '',
-        responsable: finalResp,
-        destinatarioEmail: finalDest,
-        emailEnviado: false,
-        observacion: finalDesc,
-        estado: 'Pendiente',
-        creadoPor: userName,
-        createdAt: serverTimestamp(),
-      });
+      const createdIds: string[] = [];
+      for (const row of validRows) {
+        const matchedRef = row.referenciaId
+          ? referencias.find((r) => r.id === row.referenciaId) || null
+          : findMatchingReferencia(referencias, row.marquilla);
+
+        const docRef = await addDoc(collection(db, 'marquillas_solicitudes_siesa'), {
+          fechaSolicitud: finalFecha,
+          marquillaSolicitada: row.marquilla,
+          medida: row.medida,
+          descripcion: row.descripcion,
+          sugerenciaSiesa: row.sugerencia,
+          referenciaId: matchedRef?.id || row.referenciaId || '',
+          fechaCreacion: '',
+          codigoSiesa: '',
+          responsable: finalResp,
+          destinatarioEmail: finalDest,
+          emailEnviado: false,
+          observacion: row.descripcion,
+          estado: 'Pendiente',
+          creadoPor: userName,
+          createdAt: serverTimestamp(),
+        });
+        createdIds.push(docRef.id);
+      }
+
+      const labelCount =
+        validRows.length === 1
+          ? `"${validRows[0].marquilla}"`
+          : `${validRows.length} marquillas`;
 
       let feedback: { text: string; kind: 'ok' | 'warn' } = {
-        text: `Solicitud SIESA registrada para "${finalMarquilla}".`,
+        text: `Solicitud SIESA registrada para ${labelCount}.`,
         kind: 'ok',
       };
 
       if (sendAutoEmail && finalDest) {
-        const emailRes = await dispatchSiesaEmail(docRef.id, {
+        const emailRes = await dispatchSiesaEmailBatch(createdIds, {
           to: finalDest,
           responsable: finalResp,
           fechaSolicitud: finalFecha,
-          marquillaSolicitada: finalMarquilla,
-          medida: finalMedida,
-          descripcion: finalDesc,
-          sugerenciaSiesa: finalSugerencia,
-          observacion: finalDesc,
+          items: validRows.map((r) => ({
+            marquilla: r.marquilla,
+            medida: r.medida,
+            descripcion: r.descripcion,
+            sugerencia: r.sugerencia,
+          })),
           creadoPor: userName,
         });
         if (emailRes.ok) {
           feedback = {
-            text: `Solicitud SIESA creada y correo enviado a ${emailRes.sentTo}.`,
+            text: `Solicitud SIESA creada (${labelCount}) y correo enviado a ${emailRes.sentTo}.`,
             kind: 'ok',
           };
         } else {
           feedback = {
-            text: `Solicitud guardada, pero falló el correo (${emailRes.error}). Puedes reenviarlo desde la tabla.`,
+            text: `Solicitud guardada (${labelCount}), pero falló el correo (${emailRes.error}). Puedes reenviarlo desde la tabla.`,
             kind: 'warn',
           };
         }
       }
 
-      setMarquillaSolicitada('');
-      setMedida('');
-      setDescripcion('');
-      setSugerenciaSiesa('');
-      setSugerenciaManual(false);
-      setDraftRefId('');
+      setSiesaItems([createEmptySiesaRow()]);
       setShowForm(false);
       showToast(feedback.text, feedback.kind);
     } catch (err: any) {
@@ -462,7 +582,7 @@ export default function SolicitudesSiesaTab({
 
       {showForm && (
         <div className="mq-modal-overlay" onClick={() => !saving && setShowForm(false)}>
-          <div className="mq-modal-content" style={{ maxWidth: '560px' }} onClick={(e) => e.stopPropagation()}>
+          <div className="mq-modal-content" style={{ maxWidth: '640px' }} onClick={(e) => e.stopPropagation()}>
             <div className="mq-modal-header">
               <h3>
                 <i className="fa-solid fa-database" style={{ color: '#0f766e', marginRight: '8px' }}></i>
@@ -478,48 +598,124 @@ export default function SolicitudesSiesaTab({
               </button>
             </div>
             <form onSubmit={handleCreate}>
-              <div className="mq-form-grid" style={{ gridTemplateColumns: '1fr 1fr', marginBottom: '12px' }}>
-                <div className="mq-field">
-                  <label>Marquilla *</label>
-                  <input
-                    type="text"
-                    value={marquillaSolicitada}
-                    onChange={(e) => handleMarquillaChange(e.target.value)}
-                    placeholder="Ej: MOH35-X1"
-                    required
-                  />
-                </div>
-                <div className="mq-field">
-                  <label>Medidas</label>
-                  <input
-                    type="text"
-                    value={medida}
-                    onChange={(e) => setMedida(e.target.value)}
-                    onBlur={() => setMedida((v) => (v.trim() ? normalizeMedida(v) : ''))}
-                    placeholder="SIN MEDIDAS (si se deja vacío)"
-                  />
-                </div>
-                <div className="mq-field">
-                  <label>Descripción</label>
-                  <input
-                    type="text"
-                    value={descripcion}
-                    onChange={(e) => setDescripcion(e.target.value)}
-                    placeholder="Ej: LA SIESTA"
-                  />
-                </div>
-                <div className="mq-field">
-                  <label>Sugerencia Código SIESA</label>
-                  <input
-                    type="text"
-                    value={sugerenciaSiesa}
-                    onChange={(e) => {
-                      setSugerenciaManual(true);
-                      setSugerenciaSiesa(e.target.value.toUpperCase());
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginBottom: '8px',
+                }}
+              >
+                <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155', textTransform: 'uppercase' }}>
+                  Marquillas a solicitar ({siesaItems.length})
+                </span>
+                <button
+                  type="button"
+                  className="mq-btn mq-btn-sm mq-btn-teal"
+                  onClick={() => setSiesaItems((prev) => [...prev, createEmptySiesaRow()])}
+                >
+                  <i className="fa-solid fa-plus"></i> Agregar otra marquilla
+                </button>
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                  maxHeight: '42vh',
+                  overflowY: 'auto',
+                  paddingRight: '2px',
+                  marginBottom: '12px',
+                }}
+              >
+                {siesaItems.map((row, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      border: '1px solid #cbd5e1',
+                      borderRadius: '10px',
+                      padding: '10px 12px',
+                      background: '#f8fafc',
                     }}
-                    placeholder="Ej: MARQMOH35-X1"
-                  />
-                </div>
+                  >
+                    {siesaItems.length > 1 && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          marginBottom: '8px',
+                        }}
+                      >
+                        <span style={{ fontSize: '0.74rem', fontWeight: 700, color: '#0f766e' }}>
+                          Marquilla #{idx + 1}
+                        </span>
+                        <button
+                          type="button"
+                          className="mq-btn mq-btn-sm mq-btn-danger"
+                          onClick={() => setSiesaItems((prev) => prev.filter((_, i) => i !== idx))}
+                          style={{ padding: '2px 7px' }}
+                          title="Quitar esta marquilla"
+                        >
+                          <i className="fa-solid fa-xmark"></i>
+                        </button>
+                      </div>
+                    )}
+                    <div className="mq-form-grid" style={{ gridTemplateColumns: '1fr 1fr', marginBottom: 0 }}>
+                      <div className="mq-field">
+                        <label>Marquilla *</label>
+                        <input
+                          type="text"
+                          value={row.marquilla}
+                          onChange={(e) => handleRowMarquillaChange(idx, e.target.value)}
+                          placeholder="Ej: MOH35-X1"
+                          required
+                        />
+                      </div>
+                      <div className="mq-field">
+                        <label>Medidas</label>
+                        <input
+                          type="text"
+                          value={row.medida}
+                          onChange={(e) => updateSiesaRow(idx, { medida: e.target.value })}
+                          onBlur={() =>
+                            updateSiesaRow(idx, {
+                              medida: row.medida.trim() ? normalizeMedida(row.medida) : '',
+                            })
+                          }
+                          placeholder="SIN MEDIDAS (si se deja vacío)"
+                        />
+                      </div>
+                      <div className="mq-field">
+                        <label>Descripción</label>
+                        <input
+                          type="text"
+                          value={row.descripcion}
+                          onChange={(e) => updateSiesaRow(idx, { descripcion: e.target.value })}
+                          placeholder="Ej: LA SIESTA"
+                        />
+                      </div>
+                      <div className="mq-field">
+                        <label>Sugerencia Código SIESA</label>
+                        <input
+                          type="text"
+                          value={row.sugerencia}
+                          onChange={(e) =>
+                            updateSiesaRow(idx, {
+                              sugerenciaManual: true,
+                              sugerencia: e.target.value.toUpperCase(),
+                            })
+                          }
+                          placeholder="Ej: MARQMOH35-X1"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="mq-form-grid" style={{ gridTemplateColumns: '1fr 1fr', marginBottom: '12px' }}>
                 <div className="mq-field">
                   <label>Persona / Área a Cargo *</label>
                   <select value={responsable} onChange={(e) => handleResponsableChange(e.target.value)}>
@@ -560,13 +756,20 @@ export default function SolicitudesSiesaTab({
                 />
                 <span>
                   <i className="fa-solid fa-envelope-circle-check" style={{ marginRight: '6px' }}></i>
-                  Enviar correo automático con la referencia al área encargada
+                  {siesaItems.length > 1
+                    ? `Enviar las ${siesaItems.length} marquillas juntas en 1 solo correo al área encargada`
+                    : 'Enviar correo automático con la referencia al área encargada'}
                 </span>
               </label>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', paddingTop: '12px', borderTop: '1px solid #e2e8f0' }}>
                 <button type="button" className="mq-btn" onClick={() => setShowForm(false)} disabled={saving}>Cancelar</button>
                 <button type="submit" className="mq-btn mq-btn-success" disabled={saving}>
-                  <i className="fa-solid fa-paper-plane"></i> {saving ? 'Guardando...' : 'Enviar Solicitud'}
+                  <i className="fa-solid fa-paper-plane"></i>{' '}
+                  {saving
+                    ? 'Enviando...'
+                    : siesaItems.length > 1
+                      ? `Enviar ${siesaItems.length} Solicitudes`
+                      : 'Enviar Solicitud'}
                 </button>
               </div>
             </form>
@@ -612,10 +815,75 @@ export default function SolicitudesSiesaTab({
         </select>
       </div>
 
+      {selectedPendingIds.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '10px',
+            padding: '10px 14px',
+            background: '#0f172a',
+            color: '#ffffff',
+            borderRadius: '10px',
+            marginBottom: '12px',
+            fontSize: '0.84rem',
+          }}
+        >
+          <span>
+            <i className="fa-solid fa-layer-group" style={{ color: '#5eead4', marginRight: '8px' }}></i>
+            <strong>{selectedPendingIds.length}</strong>{' '}
+            {selectedPendingIds.length === 1 ? 'solicitud pendiente seleccionada' : 'solicitudes pendientes seleccionadas'}
+          </span>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="mq-btn mq-btn-sm mq-btn-teal"
+              disabled={sendingBulkEmail}
+              onClick={handleSendBulkSelectedEmail}
+            >
+              <i className={`fa-solid ${sendingBulkEmail ? 'fa-spinner fa-spin' : 'fa-paper-plane'}`}></i>{' '}
+              {sendingBulkEmail ? 'Enviando...' : `Enviar ${selectedPendingIds.length} en 1 correo`}
+            </button>
+            <button
+              type="button"
+              className="mq-btn mq-btn-sm"
+              onClick={() => setSelectedPendingIds([])}
+              disabled={sendingBulkEmail}
+            >
+              Limpiar
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="mq-table-wrap">
         <table className="mq-table">
           <thead>
             <tr>
+              <th style={{ width: '36px', textAlign: 'center' }}>
+                <input
+                  type="checkbox"
+                  title="Seleccionar todas las pendientes de esta página"
+                  checked={
+                    paginated.some((s) => s.estado === 'Pendiente') &&
+                    paginated
+                      .filter((s) => s.estado === 'Pendiente')
+                      .every((s) => selectedPendingIds.includes(s.id))
+                  }
+                  onChange={(e) => {
+                    const pagePendingIds = paginated
+                      .filter((s) => s.estado === 'Pendiente')
+                      .map((s) => s.id);
+                    if (e.target.checked) {
+                      setSelectedPendingIds((prev) => Array.from(new Set([...prev, ...pagePendingIds])));
+                    } else {
+                      setSelectedPendingIds((prev) => prev.filter((id) => !pagePendingIds.includes(id)));
+                    }
+                  }}
+                />
+              </th>
               <th>Fecha Solicitud</th>
               <th>Marquilla Solicitada</th>
               <th>Fecha Creación</th>
@@ -629,6 +897,19 @@ export default function SolicitudesSiesaTab({
             {paginated.length > 0 ? (
               paginated.map((s) => (
                 <tr key={s.id}>
+                  <td style={{ textAlign: 'center' }}>
+                    {s.estado === 'Pendiente' ? (
+                      <input
+                        type="checkbox"
+                        checked={selectedPendingIds.includes(s.id)}
+                        onChange={(e) => {
+                          setSelectedPendingIds((prev) =>
+                            e.target.checked ? [...prev, s.id] : prev.filter((id) => id !== s.id)
+                          );
+                        }}
+                      />
+                    ) : null}
+                  </td>
                   <td style={{ fontWeight: 600 }}>{formatDateCO(s.fechaSolicitud)}</td>
                   <td>
                     <strong>{s.marquillaSolicitada}</strong>
@@ -711,7 +992,7 @@ export default function SolicitudesSiesaTab({
               ))
             ) : (
               <tr>
-                <td colSpan={7} style={{ padding: '24px' }}>
+                <td colSpan={8} style={{ padding: '24px' }}>
                   <div className="mq-empty-state">
                     <i className="fa-solid fa-filter-circle-xmark" style={{ fontSize: '1.5rem', color: '#475569' }}></i>
                     <div style={{ fontWeight: 700, color: '#0f172a' }}>
